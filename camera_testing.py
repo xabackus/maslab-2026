@@ -3,7 +3,7 @@ import numpy as np
 
 def main(): 
     # cap = cv2.VideoCapture(0) 
-    cap = cv2.VideoCapture(0, cv2.CAP_AVFOUNDATION) # testing on the mac to choose the right camera 
+    cap = cv2.VideoCapture(0) # testing on the mac to choose the right camera 
     
     if not cap.isOpened():
         print("Error: Could not open camera")
