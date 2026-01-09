@@ -1,58 +1,51 @@
 import time
 from raven import Raven
 
-# --- CALIBRATION SETTINGS ---
-# Based on your observation (3200 ticks > 180°), 
-# your 360° target is likely between 6000 and 6300 ticks.
-# Start at 0.85 and increase/decrease until the robot hits the mark.
-CALIBRATION_FACTOR = 0.85 
-
-# Physical Specs
-COUNTS_PER_REV = 3200
-WHEEL_DIAMETER = 3.875 
-TRACK_WIDTH = 9.0
-
-# Calculation
-TICKS_360 = int((TRACK_WIDTH / WHEEL_DIAMETER) * COUNTS_PER_REV * CALIBRATION_FACTOR)
+# --- CALIBRATION ---
+# Based on your math: (9 / 3.875) * 3200 = ~7432
+# If it's overshooting, keep lowering this factor.
+CALIBRATION_FACTOR = 0.80 
+TICKS_360 = int(7432 * CALIBRATION_FACTOR)
 
 raven = Raven()
 
-def wait_for_target(target, timeout=5):
-    start_time = time.time()
-    while time.time() - start_time < timeout:
-        e1 = raven.get_motor_encoder(Raven.MotorChannel.CH1)
-        e2 = raven.get_motor_encoder(Raven.MotorChannel.CH2)
-        
-        # We check both motors against the same positive target for a CW spin
-        if abs(e1 - target) < 30 and abs(e2 - target) < 30:
-            return True
-        time.sleep(0.05)
-    return False
-
 try:
-    print(f"Targeting 360 spin using {TICKS_360} ticks...")
+    print(f"Executing Slow 360 Spin... Target: {TICKS_360} ticks")
     
-    # Setup Motors
     for ch in [Raven.MotorChannel.CH1, Raven.MotorChannel.CH2]:
-        raven.set_motor_max_current(ch, 5)
-        raven.set_motor_pid(ch, p_gain=70, i_gain=0.1, d_gain=0) # Lower P for smoother stop
+        # 1. LOWER CURRENT: Reducing this to 1.5A or 2.0A limits the "punch" 
+        # the motor has, making it much easier to stop.
+        raven.set_motor_max_current(ch, 1.5) 
+        
+        # 2. LOWER P-GAIN: A high P-gain causes the robot to slam into the 
+        # target. We'll drop this to 30-40 for a gentler approach.
+        raven.set_motor_pid(ch, p_gain=35, i_gain=0.1, d_gain=5)
+        
         raven.set_motor_mode(ch, Raven.MotorMode.POSITION)
         raven.set_motor_encoder(ch, 0)
 
-    # Execute Spin
-    # Both Positive = Clockwise spin based on your description
+    # 3. SET TARGETS
     raven.set_motor_target(Raven.MotorChannel.CH1, TICKS_360)
     raven.set_motor_target(Raven.MotorChannel.CH2, TICKS_360)
     
-    wait_for_target(TICKS_360)
-    
-    print("Spin complete. Holding position for 2 seconds...")
-    time.sleep(2.0)
+    # Monitor and Print
+    start_time = time.time()
+    while time.time() - start_time < 6:
+        e1 = raven.get_motor_encoder(Raven.MotorChannel.CH1)
+        e2 = raven.get_motor_encoder(Raven.MotorChannel.CH2)
+        print(f"Encoders: M1={e1}, M2={e2}")
+        
+        if abs(e1 - TICKS_360) < 20 and abs(e2 - TICKS_360) < 20:
+            print("Target reached precisely!")
+            break
+        time.sleep(0.1)
+
+    print("Holding for 2 seconds...")
+    time.sleep(2)
 
 except KeyboardInterrupt:
-    print("\nManual Stop")
+    print("\nStop!")
 
 finally:
     raven.set_motor_mode(Raven.MotorChannel.CH1, Raven.MotorMode.DISABLE)
     raven.set_motor_mode(Raven.MotorChannel.CH2, Raven.MotorMode.DISABLE)
-    print("Motors Disabled.")
