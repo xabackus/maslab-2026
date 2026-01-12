@@ -25,7 +25,7 @@ RIGHT_MOTOR = Raven.MotorChannel.CH2
 # If your robot turns the wrong direction, flip this
 INVERT_TURN_DIRECTION = False
 
-INVERT_RIGHT_MOTOR = True
+INVERT_RIGHT_MOTOR = False
 
 # Motor speed limits (0-100)
 MAX_SPEED = 50      # Maximum turning speed
