@@ -8,64 +8,75 @@ RIGHT_MOTOR = Raven.MotorChannel.CH1
 MAX_SPEED = 40
 MIN_SPEED = 15
 INVERT_RIGHT_MOTOR = True
-
-# Reset BMI270
-bus = SMBus(1)
-bus.write_byte_data(0x68, 0x7E, 0xB6)
-time.sleep(0.1)
-bus.write_byte_data(0x68, 0x7C, 0x00)
-time.sleep(0.01)
-bus.close()
-
-imu = BMI270(i2c_addr=0x68)
-imu.load_config_file()
-imu.enable_gyr()
-
-# BMI270 default range is 2000 deg/s, sensitivity = 16.384 LSB per deg/s
 GYRO_SENSITIVITY = 16.384
 
-# Calibrate using RAW data
-print("Calibrating...")
-total = 0
-for _ in range(100):
-    raw = imu.get_raw_gyr_data()
-    total += raw[2]
-    time.sleep(0.005)
-bias = total / 100
-print(f"Raw bias: {bias:.1f}")
+_imu = None
+_raven = None
+_bias = 0
 
-# Init Raven
-raven = Raven()
-for motor in [LEFT_MOTOR, RIGHT_MOTOR]:
-    raven.set_motor_mode(motor, Raven.MotorMode.DIRECT)
-    raven.set_motor_torque_factor(motor, 100)
-    raven.set_motor_speed_factor(motor, 0)
+def _init():
+    global _imu, _raven, _bias
+    if _imu is not None:
+        return
+    
+    # Reset BMI270
+    bus = SMBus(1)
+    bus.write_byte_data(0x68, 0x7E, 0xB6)
+    time.sleep(0.1)
+    bus.write_byte_data(0x68, 0x7C, 0x00)
+    time.sleep(0.01)
+    bus.close()
 
-def set_motors(speed, clockwise):
+    _imu = BMI270(i2c_addr=0x68)
+    _imu.load_config_file()
+    _imu.enable_gyr()
+
+    # Calibrate
+    print("Calibrating gyro...")
+    total = 0
+    for _ in range(100):
+        total += _imu.get_raw_gyr_data()[2]
+        time.sleep(0.005)
+    _bias = total / 100
+
+    # Init Raven
+    _raven = Raven()
+    for motor in [LEFT_MOTOR, RIGHT_MOTOR]:
+        _raven.set_motor_mode(motor, Raven.MotorMode.DIRECT)
+        _raven.set_motor_torque_factor(motor, 100)
+        _raven.set_motor_speed_factor(motor, 0)
+    
+    print("Ready!")
+
+def _set_motors(speed, clockwise):
     speed = max(0, min(100, abs(speed)))
     if speed == 0:
-        raven.set_motor_speed_factor(LEFT_MOTOR, 0)
-        raven.set_motor_speed_factor(RIGHT_MOTOR, 0)
+        _raven.set_motor_speed_factor(LEFT_MOTOR, 0)
+        _raven.set_motor_speed_factor(RIGHT_MOTOR, 0)
     elif clockwise:
-        raven.set_motor_speed_factor(LEFT_MOTOR, speed, reverse=False)
-        raven.set_motor_speed_factor(RIGHT_MOTOR, speed, reverse=False if INVERT_RIGHT_MOTOR else True)
+        _raven.set_motor_speed_factor(LEFT_MOTOR, speed, reverse=False)
+        _raven.set_motor_speed_factor(RIGHT_MOTOR, speed, reverse=False if INVERT_RIGHT_MOTOR else True)
     else:
-        raven.set_motor_speed_factor(LEFT_MOTOR, speed, reverse=True)
-        raven.set_motor_speed_factor(RIGHT_MOTOR, speed, reverse=True if INVERT_RIGHT_MOTOR else False)
+        _raven.set_motor_speed_factor(LEFT_MOTOR, speed, reverse=True)
+        _raven.set_motor_speed_factor(RIGHT_MOTOR, speed, reverse=True if INVERT_RIGHT_MOTOR else False)
 
-# TURN
-target = 360
-angle = 0.0
-last_time = time.monotonic()
+def turn(degrees):
+    """
+    Turn the robot by specified degrees.
+    Positive = clockwise, negative = counter-clockwise.
+    """
+    _init()
+    
+    clockwise = degrees > 0
+    target = abs(degrees)
+    angle = 0.0
+    last_time = time.monotonic()
 
-print(f"Turning {target} deg...")
-set_motors(MIN_SPEED, True)
+    print(f"Turning {degrees} deg...")
 
-try:
     while angle < target:
-        raw = imu.get_raw_gyr_data()
-        gz_raw = raw[2] - bias
-        gz_dps = gz_raw / GYRO_SENSITIVITY  # Convert to degrees per second
+        raw = _imu.get_raw_gyr_data()
+        gz_dps = (raw[2] - _bias) / GYRO_SENSITIVITY
         
         now = time.monotonic()
         dt = now - last_time
@@ -73,10 +84,29 @@ try:
         
         angle += abs(gz_dps) * dt
         
-        print(f"raw={gz_raw:8.0f}  gz={gz_dps:7.1f} deg/s  angle={angle:6.1f}")
-        time.sleep(0.02)
-except KeyboardInterrupt:
-    pass
+        error = target - angle
+        speed = max(MIN_SPEED, min(MAX_SPEED, error * 0.5))
+        _set_motors(speed, clockwise)
+        
+        time.sleep(0.01)
 
-set_motors(0, True)
-print(f"Done! Final angle: {angle:.1f}")
+    _set_motors(0, True)
+    print(f"Done! Turned {angle:.1f} deg")
+    return angle
+
+def stop():
+    if _raven:
+        _set_motors(0, True)
+
+if __name__ == "__main__":
+    while True:
+        try:
+            cmd = input("Degrees (or 'q' to quit): ").strip()
+            if cmd.lower() == 'q':
+                break
+            turn(float(cmd))
+        except ValueError:
+            print("Enter a number or 'q'")
+        except KeyboardInterrupt:
+            break
+    stop()
