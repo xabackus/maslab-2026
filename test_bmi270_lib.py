@@ -3,17 +3,24 @@ Test BMI270 using the bmi270 library (handles config loading properly)
 """
 
 import time
-
-# The bmi270 library uses smbus2, which needs the I2C bus number
-# On Raspberry Pi 5, I2C1 is bus 1
-from bmi270 import BMI270
+from bmi270.BMI270 import BMI270
 
 print("Initializing BMI270 with proper config loading...")
-print("(This library loads the required 8KB config file)")
-print()
 
-# Initialize - bus 1 is I2C1, address 0x68 is default
-imu = BMI270(bus=1, address=0x68)
+# Initialize with I2C address
+imu = BMI270(i2c_addr=0x68)
+
+# Load the config file (required for BMI270 to work!)
+print("Loading config file...")
+imu.load_config_file()
+
+# Enable gyroscope
+print("Enabling gyroscope...")
+imu.enable_gyr()
+
+# Set gyro range and output data rate
+imu.set_gyr_range(1000)  # +/- 1000 deg/s
+imu.set_gyr_odr(200)     # 200 Hz
 
 print("BMI270 initialized successfully!\n")
 
@@ -28,8 +35,9 @@ print("-" * 35)
 
 try:
     while True:
-        # Read gyroscope data
-        gx, gy, gz = imu.read_gyro()
+        # Read gyroscope data - returns numpy array [gx, gy, gz]
+        gyro = imu.get_gyr_data()
+        gx, gy, gz = gyro[0], gyro[1], gyro[2]
         
         # Highlight the largest value
         vals = [abs(gx), abs(gy), abs(gz)]
