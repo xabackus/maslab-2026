@@ -11,8 +11,12 @@ print("Initializing BMI270...")
 imu = BMI270(i2c_addr=0x68)
 imu.load_config_file()
 imu.enable_gyr()
-imu.set_gyr_range(1000)
-imu.set_gyr_odr(200)
+
+# Use string constants as the library expects
+imu.set_gyr_range('GYR_RANGE_1000')  # +/- 1000 deg/s
+imu.set_gyr_odr('GYR_ODR_200')       # 200 Hz
+
+print("Gyro configured!")
 
 # Calibrate bias
 print("Calibrating bias (hold still)...")
@@ -23,7 +27,7 @@ for _ in range(100):
     total += gyro[2]
     time.sleep(0.005)
 bias = total / 100
-print(f"Bias: {bias:.3f}")
+print(f"Bias: {bias:.3f} deg/s")
 
 print()
 print("=" * 50)
@@ -58,14 +62,14 @@ while True:
     
     angle += gz * dt
     
-    print(f"\rIntegrated angle: {angle:8.1f}°  (raw gz: {gz:7.2f})", end="", flush=True)
+    print(f"\rIntegrated angle: {angle:8.1f} deg  (angular velocity: {gz:7.2f} deg/s)", end="", flush=True)
     time.sleep(0.005)
 
 print()
 print()
 print("=" * 50)
-print(f"You rotated 360° by hand")
-print(f"Gyro measured: {angle:.1f}°")
+print(f"You rotated 360 deg by hand")
+print(f"Gyro measured: {angle:.1f} deg")
 print()
 if abs(angle) > 10:
     scale_factor = 360.0 / abs(angle)
