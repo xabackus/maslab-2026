@@ -9,10 +9,7 @@ MAX_SPEED = 40
 MIN_SPEED = 15
 INVERT_RIGHT_MOTOR = True
 
-print("=== INIT START ===")
-
-# Initialize IMU FIRST, before Raven
-print("Resetting BMI270...")
+# Reset BMI270
 bus = SMBus(1)
 bus.write_byte_data(0x68, 0x7E, 0xB6)
 time.sleep(0.1)
@@ -20,42 +17,29 @@ bus.write_byte_data(0x68, 0x7C, 0x00)
 time.sleep(0.01)
 bus.close()
 
-print("Loading BMI270...")
 imu = BMI270(i2c_addr=0x68)
 imu.load_config_file()
 imu.enable_gyr()
 
-# Test gyro immediately
-print("Testing gyro before Raven init:")
-for i in range(5):
-    g = imu.get_gyr_data()
-    print(f"  GZ = {g[2]:.2f}")
-    time.sleep(0.1)
+# BMI270 default range is 2000 deg/s, sensitivity = 16.384 LSB per deg/s
+GYRO_SENSITIVITY = 16.384
 
-print("Initializing Raven...")
+# Calibrate using RAW data
+print("Calibrating...")
+total = 0
+for _ in range(100):
+    raw = imu.get_raw_gyr_data()
+    total += raw[2]
+    time.sleep(0.005)
+bias = total / 100
+print(f"Raw bias: {bias:.1f}")
+
+# Init Raven
 raven = Raven()
 for motor in [LEFT_MOTOR, RIGHT_MOTOR]:
     raven.set_motor_mode(motor, Raven.MotorMode.DIRECT)
     raven.set_motor_torque_factor(motor, 100)
     raven.set_motor_speed_factor(motor, 0)
-
-# Test gyro AFTER Raven init
-print("Testing gyro after Raven init:")
-for i in range(5):
-    g = imu.get_gyr_data()
-    print(f"  GZ = {g[2]:.2f}")
-    time.sleep(0.1)
-
-print("Calibrating...")
-total = 0
-for _ in range(100):
-    total += imu.get_gyr_data()[2]
-    time.sleep(0.005)
-bias = total / 100
-print(f"Bias: {bias:.4f}")
-
-print("=== INIT DONE ===")
-print()
 
 def set_motors(speed, clockwise):
     speed = max(0, min(100, abs(speed)))
@@ -74,23 +58,25 @@ target = 360
 angle = 0.0
 last_time = time.monotonic()
 
-print(f"Turning {target} deg. WATCH GZ VALUES:")
+print(f"Turning {target} deg...")
 set_motors(MIN_SPEED, True)
 
 try:
     while angle < target:
-        gz = imu.get_gyr_data()[2] - bias
+        raw = imu.get_raw_gyr_data()
+        gz_raw = raw[2] - bias
+        gz_dps = gz_raw / GYRO_SENSITIVITY  # Convert to degrees per second
         
         now = time.monotonic()
         dt = now - last_time
         last_time = now
         
-        angle += abs(gz) * dt
+        angle += abs(gz_dps) * dt
         
-        print(f"GZ={gz:7.2f}  angle={angle:6.1f}  target={target}")
-        time.sleep(0.05)
+        print(f"raw={gz_raw:8.0f}  gz={gz_dps:7.1f} deg/s  angle={angle:6.1f}")
+        time.sleep(0.02)
 except KeyboardInterrupt:
     pass
 
 set_motors(0, True)
-print(f"Final angle: {angle:.1f}")
+print(f"Done! Final angle: {angle:.1f}")
