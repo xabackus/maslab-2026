@@ -14,9 +14,8 @@ Example:
 """
 
 import time
-import board
-import busio
 from raven import Raven
+from bmi270.BMI270 import BMI270
 
 # ============================================================================
 # CONFIGURATION - Edit these for your robot!
@@ -29,57 +28,8 @@ MAX_SPEED = 40      # Maximum motor speed (0-100)
 MIN_SPEED = 15      # Minimum speed to overcome friction
 
 # Motor direction fixes:
-# Set True if robot turns opposite to expected direction
 INVERT_TURN_DIRECTION = False
-
-# Set True if robot drives straight instead of turning
-# (This means your motors are mounted as mirror images, which is normal)
 INVERT_RIGHT_MOTOR = True
-
-# ============================================================================
-# BMI270 Minimal Driver
-# ============================================================================
-
-class BMI270:
-    def __init__(self, i2c, address=0x68):
-        self.i2c = i2c
-        self.address = address
-        self.sensitivity = 32.768  # LSB per °/s for ±1000°/s range
-        
-        # Check chip ID
-        chip_id = self._read(0x00)
-        if chip_id != 0x24:
-            raise RuntimeError(f"BMI270 not found (got 0x{chip_id:02X})")
-        
-        # Initialize
-        self._write(0x7E, 0xB6)  # Soft reset
-        time.sleep(0.05)
-        self._write(0x7C, 0x00)  # Disable power save
-        time.sleep(0.001)
-        self._write(0x59, 0x00)  # Prepare config
-        time.sleep(0.001)
-        self._write(0x59, 0x01)  # Start init
-        time.sleep(0.15)
-        self._write(0x42, 0x29)  # Gyro: 200Hz, normal mode
-        self._write(0x43, 0x01)  # Gyro: ±1000°/s
-        self._write(0x7D, 0x02)  # Enable gyro
-        time.sleep(0.05)
-        
-    def _read(self, reg):
-        result = bytearray(1)
-        self.i2c.writeto_then_readfrom(self.address, bytes([reg]), result)
-        return result[0]
-    
-    def _write(self, reg, val):
-        self.i2c.writeto(self.address, bytes([reg, val]))
-    
-    def gyro_z(self):
-        """Read Z-axis angular velocity in °/s"""
-        data = bytearray(2)
-        self.i2c.writeto_then_readfrom(self.address, bytes([0x16]), data)
-        raw = int.from_bytes(data, 'little', signed=True)
-        return raw / self.sensitivity
-
 
 # ============================================================================
 # Global State (initialized on first use)
@@ -87,13 +37,12 @@ class BMI270:
 
 _raven = None
 _imu = None
-_i2c = None
 _gyro_bias = 0.0
 
 
 def _init():
     """Initialize hardware (called automatically on first turn)."""
-    global _raven, _imu, _i2c, _gyro_bias
+    global _raven, _imu, _gyro_bias
     
     if _raven is not None:
         return  # Already initialized
@@ -107,29 +56,31 @@ def _init():
         _raven.set_motor_torque_factor(motor, 100)
         _raven.set_motor_speed_factor(motor, 0)
     
-    # Initialize IMU
-    _i2c = busio.I2C(board.SCL, board.SDA, frequency=400000)
-    while not _i2c.try_lock():
-        pass
-    _i2c.unlock()
-    
-    _imu = BMI270(_i2c)
+    # Initialize IMU with proper config loading
+    print("Initializing BMI270...")
+    _imu = BMI270(i2c_addr=0x68)
+    _imu.load_config_file()
+    _imu.enable_gyr()
+    _imu.set_gyr_range(1000)  # +/- 1000 deg/s
+    _imu.set_gyr_odr(200)     # 200 Hz
     
     # Calibrate gyro bias
     print("Calibrating gyro (hold still)...")
+    time.sleep(0.1)  # Let gyro settle
     total = 0
     for _ in range(100):
-        total += _imu.gyro_z()
+        gyro = _imu.get_gyr_data()
+        total += gyro[2]  # GZ axis
         time.sleep(0.005)
     _gyro_bias = total / 100
-    print(f"Gyro bias: {_gyro_bias:.2f}°/s")
+    print(f"Gyro Z bias: {_gyro_bias:.2f} deg/s")
     print("Ready!")
 
 
 def _set_motors(speed, clockwise):
     """Set motor speeds for turning."""
     speed = max(0, min(100, abs(speed)))
-    cw = clockwise != INVERT_TURN_DIRECTION  # Apply direction inversion
+    cw = clockwise != INVERT_TURN_DIRECTION
     
     if speed == 0:
         _raven.set_motor_speed_factor(LEFT_MOTOR, 0)
@@ -158,10 +109,6 @@ def turn(degrees, timeout=10.0):
         
     Returns:
         Actual degrees turned.
-        
-    Example:
-        turn(360)   # Full rotation clockwise
-        turn(-90)   # Quarter turn counter-clockwise
     """
     _init()  # Initialize on first call
     
@@ -183,15 +130,17 @@ def turn(degrees, timeout=10.0):
     start_time = last_time
     
     while True:
-        # Read gyro and calculate dt
-        gz = _imu.gyro_z() - _gyro_bias
+        # Read gyro Z axis and calculate dt
+        gyro = _imu.get_gyr_data()
+        gz = gyro[2] - _gyro_bias
+        
         now = time.monotonic()
         dt = now - last_time
         last_time = now
         
         # Integrate gyro to get angle
-        # Gyro positive = CCW (right-hand rule), we want positive = CW
-        delta = -gz * dt
+        # Adjust sign based on your IMU orientation
+        delta = gz * dt
         if not clockwise:
             delta = -delta
         angle += delta
