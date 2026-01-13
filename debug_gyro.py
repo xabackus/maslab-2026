@@ -1,95 +1,77 @@
 """
-Debug gyro - read raw registers and figure out the scaling
+Debug gyro scaling using the bmi270 library
 """
 import time
-from smbus2 import SMBus
+from bmi270.BMI270 import BMI270
 
-bus = SMBus(1)
-ADDR = 0x68
+print("Initializing BMI270...")
+imu = BMI270(i2c_addr=0x68)
+imu.load_config_file()
+imu.enable_gyr()
+imu.set_gyr_range('GYR_RANGE_2000')
+imu.set_gyr_odr('GYR_ODR_200')
 
-def read_reg(reg):
-    return bus.read_byte_data(ADDR, reg)
-
-def write_reg(reg, val):
-    bus.write_byte_data(ADDR, reg, val)
-
-def read_bytes(reg, n):
-    return bus.read_i2c_block_data(ADDR, reg, n)
-
-print("Chip ID:", hex(read_reg(0x00)))
-
-# Soft reset
-write_reg(0x7E, 0xB6)
-time.sleep(0.05)
-
-# Disable power save
-write_reg(0x7C, 0x00)
-time.sleep(0.001)
-
-# Load config
-write_reg(0x59, 0x00)
-time.sleep(0.001)
-write_reg(0x59, 0x01)
-time.sleep(0.15)
-
-# Check init status
-status = read_reg(0x21)
-print(f"Init status: {status} (should be 1)")
-
-# Configure gyro: ODR=200Hz (0x09), BWP=normal (0x20) 
-write_reg(0x42, 0x29)
-
-# Gyro range: 0x00=2000, 0x01=1000, 0x02=500, 0x03=250, 0x04=125
-write_reg(0x43, 0x00)  # 2000 deg/s range
-SENSITIVITY = 16.384   # LSB per deg/s at 2000 range
-
-# Enable gyro (bit 1 of PWR_CTRL)
-write_reg(0x7D, 0x02)
-time.sleep(0.05)
-
-print(f"Gyro range register: {read_reg(0x43)}")
-print(f"Using sensitivity: {SENSITIVITY} LSB per deg/s")
+# Also check raw data function
+print("\nTesting both get_gyr_data and get_raw_gyr_data...")
 print()
 
 # Calibrate
-print("Calibrating (hold still)...")
-bias = 0
+print("Calibrating (hold still for 1 sec)...")
+time.sleep(0.3)
+bias_scaled = 0
+bias_raw = 0
 for _ in range(100):
-    data = read_bytes(0x12, 6)
-    gz_raw = int.from_bytes(bytes(data[4:6]), 'little', signed=True)
-    bias += gz_raw / SENSITIVITY
+    scaled = imu.get_gyr_data()
+    raw = imu.get_raw_gyr_data()
+    bias_scaled += scaled[2]
+    bias_raw += raw[2]
     time.sleep(0.005)
-bias /= 100
-print(f"Bias: {bias:.3f} deg/s")
+bias_scaled /= 100
+bias_raw /= 100
+print(f"Scaled bias: {bias_scaled:.4f}")
+print(f"Raw bias: {bias_raw:.1f}")
 
 print()
-print("=" * 50)
-print("SPIN THE ROBOT - watch the values")
+print("=" * 60)
+print("SPIN THE ROBOT BY HAND - watch the numbers")
 print("Ctrl+C to stop")
-print("=" * 50)
+print("=" * 60)
 print()
+print(f"{'Scaled GZ':>12} {'Raw GZ':>12} {'Angle (scaled)':>15} {'Angle (raw/16.4)':>18}")
+print("-" * 60)
 
-angle = 0
+angle_scaled = 0
+angle_raw = 0
 last_t = time.monotonic()
+
+# Raw sensitivity for 2000 deg/s range is 16.384 LSB per deg/s
+RAW_SENSITIVITY = 16.384
 
 try:
     while True:
-        data = read_bytes(0x12, 6)
-        gx_raw = int.from_bytes(bytes(data[0:2]), 'little', signed=True)
-        gy_raw = int.from_bytes(bytes(data[2:4]), 'little', signed=True)
-        gz_raw = int.from_bytes(bytes(data[4:6]), 'little', signed=True)
+        scaled = imu.get_gyr_data()
+        raw = imu.get_raw_gyr_data()
         
-        gz = gz_raw / SENSITIVITY - bias
+        gz_scaled = scaled[2] - bias_scaled
+        gz_raw = (raw[2] - bias_raw) / RAW_SENSITIVITY
         
         now = time.monotonic()
         dt = now - last_t
         last_t = now
         
-        angle += gz * dt
+        angle_scaled += gz_scaled * dt
+        angle_raw += gz_raw * dt
         
-        print(f"raw_gz={gz_raw:6d}  gz={gz:8.2f} deg/s  angle={angle:8.1f} deg")
+        print(f"{gz_scaled:>12.3f} {raw[2]:>12.0f} {angle_scaled:>15.1f} {angle_raw:>18.1f}")
         time.sleep(0.05)
+        
 except KeyboardInterrupt:
-    print("\nDone")
-
-bus.close()
+    print()
+    print()
+    print("=" * 60)
+    print(f"Angle from scaled data: {angle_scaled:.1f} deg")
+    print(f"Angle from raw data:    {angle_raw:.1f} deg")
+    if abs(angle_raw) > 10:
+        ratio = angle_raw / angle_scaled if abs(angle_scaled) > 0.1 else 0
+        print(f"Ratio (raw/scaled):     {ratio:.2f}")
+    print("=" * 60)
