@@ -227,7 +227,7 @@ def move(distance_inches):
         # Calculate heading correction
         # If heading > 0 (drifting CCW), we need to turn right (positive correction)
         # If heading < 0 (drifting CW), we need to turn left (negative correction)
-        correction = heading * HEADING_KP
+        correction = -heading * HEADING_KP
         
         _set_drive_motors(speed, forward, correction)
         
