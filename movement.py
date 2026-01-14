@@ -91,13 +91,11 @@ def _set_turn_motors(speed, clockwise):
     if speed == 0:
         _stop_motors()
     elif clockwise:
-        # Left forward, right backward (with inversion)
-        _raven.set_motor_speed_factor(LEFT_MOTOR, speed, reverse=False)
-        _raven.set_motor_speed_factor(RIGHT_MOTOR, speed, reverse=not INVERT_RIGHT_MOTOR)
-    else:
-        # Left backward, right forward (with inversion)
         _raven.set_motor_speed_factor(LEFT_MOTOR, speed, reverse=True)
         _raven.set_motor_speed_factor(RIGHT_MOTOR, speed, reverse=INVERT_RIGHT_MOTOR)
+    else:
+        _raven.set_motor_speed_factor(LEFT_MOTOR, speed, reverse=False)
+        _raven.set_motor_speed_factor(RIGHT_MOTOR, speed, reverse=not INVERT_RIGHT_MOTOR)
 
 
 def _set_drive_motors(speed, forward, correction=0):
@@ -120,13 +118,11 @@ def _set_drive_motors(speed, forward, correction=0):
     right_speed = max(0, min(100, right_speed))
     
     if forward:
-        # Both motors forward
-        _raven.set_motor_speed_factor(LEFT_MOTOR, left_speed, reverse=False)
-        _raven.set_motor_speed_factor(RIGHT_MOTOR, right_speed, reverse=INVERT_RIGHT_MOTOR)
-    else:
-        # Both motors backward
         _raven.set_motor_speed_factor(LEFT_MOTOR, left_speed, reverse=True)
         _raven.set_motor_speed_factor(RIGHT_MOTOR, right_speed, reverse=not INVERT_RIGHT_MOTOR)
+    else:
+        _raven.set_motor_speed_factor(LEFT_MOTOR, left_speed, reverse=False)
+        _raven.set_motor_speed_factor(RIGHT_MOTOR, right_speed, reverse=INVERT_RIGHT_MOTOR)
 
 
 def turn(degrees):
