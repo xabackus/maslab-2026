@@ -1,6 +1,6 @@
 """
-Robot Movement Control
-- move(distance_cm): Move forward (positive) or backward (negative)
+Robot Movement Control (Imperial Units)
+- move(distance_inches): Move forward (positive) or backward (negative)
 - turn(degrees): Turn counter-clockwise (positive) or clockwise (negative)
 """
 
@@ -24,16 +24,15 @@ GYRO_SENSITIVITY = 16.384
 # Move parameters (encoder-based)
 MOVE_MAX_SPEED = 40
 MOVE_MIN_SPEED = 15
-MOVE_KP = 0.3
+MOVE_KP = 0.8  # Adjusted for inches
 
 # Wheel/encoder specs
 WHEEL_DIAMETER_INCHES = 3.875  # 3 7/8 inches
 WHEEL_CIRCUMFERENCE_INCHES = math.pi * WHEEL_DIAMETER_INCHES  # ~12.17 inches
-WHEEL_CIRCUMFERENCE_CM = WHEEL_CIRCUMFERENCE_INCHES * 2.54  # ~30.92 cm
 ENCODER_COUNTS_PER_REV = 3200  # 50:1 gear ratio * 64 CPR encoder
 
-# Counts per cm
-COUNTS_PER_CM = ENCODER_COUNTS_PER_REV / WHEEL_CIRCUMFERENCE_CM  # ~103.5 counts/cm
+# Counts per inch
+COUNTS_PER_INCH = ENCODER_COUNTS_PER_REV / WHEEL_CIRCUMFERENCE_INCHES  # ~262.9 counts/inch
 
 # Global state
 _imu = None
@@ -159,28 +158,28 @@ def turn(degrees):
     return actual
 
 
-def move(distance_cm):
+def move(distance_inches):
     """
-    Move the robot by specified distance in centimeters.
+    Move the robot by specified distance in inches.
     Positive = forward, negative = backward.
     Uses wheel encoders for accurate distance.
     
-    Returns actual distance moved in cm.
+    Returns actual distance moved in inches.
     """
     _init()
     
-    if distance_cm == 0:
+    if distance_inches == 0:
         return 0.0
     
-    forward = distance_cm > 0
-    target_cm = abs(distance_cm)
-    target_counts = target_cm * COUNTS_PER_CM
+    forward = distance_inches > 0
+    target_inches = abs(distance_inches)
+    target_counts = target_inches * COUNTS_PER_INCH
     
     # Reset encoders
     _raven.set_motor_encoder(LEFT_MOTOR, 0)
     _raven.set_motor_encoder(RIGHT_MOTOR, 0)
     
-    print(f"Moving {'forward' if forward else 'backward'} {target_cm:.1f} cm...")
+    print(f"Moving {'forward' if forward else 'backward'} {target_inches:.1f} in...")
     
     while True:
         # Read encoders (average of both wheels)
@@ -192,10 +191,10 @@ def move(distance_cm):
             break
         
         error_counts = target_counts - avg_counts
-        error_cm = error_counts / COUNTS_PER_CM
+        error_inches = error_counts / COUNTS_PER_INCH
         
         # P control with speed limits
-        speed = max(MOVE_MIN_SPEED, min(MOVE_MAX_SPEED, error_cm * MOVE_KP))
+        speed = max(MOVE_MIN_SPEED, min(MOVE_MAX_SPEED, error_inches * MOVE_KP))
         _set_drive_motors(speed, forward)
         
         time.sleep(0.01)
@@ -205,13 +204,13 @@ def move(distance_cm):
     # Calculate actual distance
     left_counts = abs(_raven.get_motor_encoder(LEFT_MOTOR))
     right_counts = abs(_raven.get_motor_encoder(RIGHT_MOTOR))
-    actual_cm = ((left_counts + right_counts) / 2) / COUNTS_PER_CM
+    actual_inches = ((left_counts + right_counts) / 2) / COUNTS_PER_INCH
     
     if not forward:
-        actual_cm = -actual_cm
+        actual_inches = -actual_inches
     
-    print(f"Done! Moved {actual_cm:.1f} cm")
-    return actual_cm
+    print(f"Done! Moved {actual_inches:.1f} in")
+    return actual_inches
 
 
 def stop():
@@ -221,11 +220,11 @@ def stop():
 
 
 if __name__ == "__main__":
-    print("Robot Movement Control")
+    print("Robot Movement Control (Imperial)")
     print("Commands:")
-    print("  m <distance_cm>  - Move forward (+) or backward (-)")
-    print("  t <degrees>      - Turn CCW (+) or CW (-)")
-    print("  q                - Quit")
+    print("  m <inches>   - Move forward (+) or backward (-)")
+    print("  t <degrees>  - Turn CCW (+) or CW (-)")
+    print("  q            - Quit")
     print()
     
     while True:
@@ -237,7 +236,7 @@ if __name__ == "__main__":
             
             parts = cmd.split()
             if len(parts) != 2:
-                print("Usage: m <cm> or t <degrees>")
+                print("Usage: m <inches> or t <degrees>")
                 continue
             
             action, value = parts[0], float(parts[1])
