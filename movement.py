@@ -25,7 +25,7 @@ GYRO_SENSITIVITY = 16.384
 MOVE_MAX_SPEED = 40
 MOVE_MIN_SPEED = 15
 MOVE_KP = 0.8  # Adjusted for inches
-HEADING_KP = 2.0  # Heading correction gain (adjust if over/under-correcting)
+HEADING_KP = 0.3  # Heading correction gain (adjust if over/under-correcting)
 
 # Wheel/encoder specs
 WHEEL_DIAMETER_INCHES = 3.875  # 3 7/8 inches
@@ -227,7 +227,7 @@ def move(distance_inches):
         # Calculate heading correction
         # If heading > 0 (drifting CCW), we need to turn right (positive correction)
         # If heading < 0 (drifting CW), we need to turn left (negative correction)
-        correction = -heading * HEADING_KP
+        correction = heading * HEADING_KP
         
         _set_drive_motors(speed, forward, correction)
         
