@@ -25,6 +25,7 @@ GYRO_SENSITIVITY = 16.384
 MOVE_MAX_SPEED = 40
 MOVE_MIN_SPEED = 15
 MOVE_KP = 0.8  # Adjusted for inches
+HEADING_KP = 2.0  # Heading correction gain (adjust if over/under-correcting)
 
 # Wheel/encoder specs
 WHEEL_DIAMETER_INCHES = 3.875  # 3 7/8 inches
@@ -99,19 +100,33 @@ def _set_turn_motors(speed, clockwise):
         _raven.set_motor_speed_factor(RIGHT_MOTOR, speed, reverse=INVERT_RIGHT_MOTOR)
 
 
-def _set_drive_motors(speed, forward):
-    """Set motors for driving straight."""
+def _set_drive_motors(speed, forward, correction=0):
+    """
+    Set motors for driving straight.
+    correction: positive = turn right (add to left, subtract from right)
+                negative = turn left (subtract from left, add to right)
+    """
     speed = max(0, min(100, abs(speed)))
     if speed == 0:
         _stop_motors()
-    elif forward:
+        return
+    
+    # Apply differential correction for heading
+    left_speed = speed + correction
+    right_speed = speed - correction
+    
+    # Clamp speeds
+    left_speed = max(0, min(100, left_speed))
+    right_speed = max(0, min(100, right_speed))
+    
+    if forward:
         # Both motors forward
-        _raven.set_motor_speed_factor(LEFT_MOTOR, speed, reverse=False)
-        _raven.set_motor_speed_factor(RIGHT_MOTOR, speed, reverse=INVERT_RIGHT_MOTOR)
+        _raven.set_motor_speed_factor(LEFT_MOTOR, left_speed, reverse=False)
+        _raven.set_motor_speed_factor(RIGHT_MOTOR, right_speed, reverse=INVERT_RIGHT_MOTOR)
     else:
         # Both motors backward
-        _raven.set_motor_speed_factor(LEFT_MOTOR, speed, reverse=True)
-        _raven.set_motor_speed_factor(RIGHT_MOTOR, speed, reverse=not INVERT_RIGHT_MOTOR)
+        _raven.set_motor_speed_factor(LEFT_MOTOR, left_speed, reverse=True)
+        _raven.set_motor_speed_factor(RIGHT_MOTOR, right_speed, reverse=not INVERT_RIGHT_MOTOR)
 
 
 def turn(degrees):
@@ -163,6 +178,7 @@ def move(distance_inches):
     Move the robot by specified distance in inches.
     Positive = forward, negative = backward.
     Uses wheel encoders for accurate distance.
+    Uses gyroscope for heading correction to drive straight.
     
     Returns actual distance moved in inches.
     """
@@ -179,6 +195,10 @@ def move(distance_inches):
     _raven.set_motor_encoder(LEFT_MOTOR, 0)
     _raven.set_motor_encoder(RIGHT_MOTOR, 0)
     
+    # Track heading for correction
+    heading = 0.0
+    last_time = time.monotonic()
+    
     print(f"Moving {'forward' if forward else 'backward'} {target_inches:.1f} in...")
     
     while True:
@@ -190,12 +210,26 @@ def move(distance_inches):
         if avg_counts >= target_counts:
             break
         
+        # Update heading from gyro
+        now = time.monotonic()
+        dt = now - last_time
+        last_time = now
+        
+        raw = _imu.get_raw_gyr_data()
+        gz_dps = (raw[2] - _gyro_bias) / GYRO_SENSITIVITY
+        heading += gz_dps * dt
+        
+        # Calculate distance error and speed
         error_counts = target_counts - avg_counts
         error_inches = error_counts / COUNTS_PER_INCH
-        
-        # P control with speed limits
         speed = max(MOVE_MIN_SPEED, min(MOVE_MAX_SPEED, error_inches * MOVE_KP))
-        _set_drive_motors(speed, forward)
+        
+        # Calculate heading correction
+        # If heading > 0 (drifting CCW), we need to turn right (positive correction)
+        # If heading < 0 (drifting CW), we need to turn left (negative correction)
+        correction = heading * HEADING_KP
+        
+        _set_drive_motors(speed, forward, correction)
         
         time.sleep(0.01)
     
@@ -209,7 +243,7 @@ def move(distance_inches):
     if not forward:
         actual_inches = -actual_inches
     
-    print(f"Done! Moved {actual_inches:.1f} in")
+    print(f"Done! Moved {actual_inches:.1f} in (heading drift: {heading:.1f} deg)")
     return actual_inches
 
 
