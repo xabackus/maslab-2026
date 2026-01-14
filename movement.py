@@ -25,7 +25,7 @@ GYRO_SENSITIVITY = 16.384
 MOVE_MAX_SPEED = 40
 MOVE_MIN_SPEED = 15
 MOVE_KP = 0.8  # Adjusted for inches
-HEADING_KP = 0.3  # Heading correction gain (adjust if over/under-correcting)
+HEADING_KP = 0.02  # Encoder-based heading correction gain
 
 # Wheel/encoder specs
 WHEEL_DIAMETER_INCHES = 3.875  # 3 7/8 inches
@@ -177,8 +177,7 @@ def move(distance_inches):
     """
     Move the robot by specified distance in inches.
     Positive = forward, negative = backward.
-    Uses wheel encoders for accurate distance.
-    Uses gyroscope for heading correction to drive straight.
+    Uses wheel encoders for distance and heading correction.
     
     Returns actual distance moved in inches.
     """
@@ -195,14 +194,10 @@ def move(distance_inches):
     _raven.set_motor_encoder(LEFT_MOTOR, 0)
     _raven.set_motor_encoder(RIGHT_MOTOR, 0)
     
-    # Track heading for correction
-    heading = 0.0
-    last_time = time.monotonic()
-    
     print(f"Moving {'forward' if forward else 'backward'} {target_inches:.1f} in...")
     
     while True:
-        # Read encoders (average of both wheels)
+        # Read encoders
         left_counts = abs(_raven.get_motor_encoder(LEFT_MOTOR))
         right_counts = abs(_raven.get_motor_encoder(RIGHT_MOTOR))
         avg_counts = (left_counts + right_counts) / 2
@@ -210,24 +205,16 @@ def move(distance_inches):
         if avg_counts >= target_counts:
             break
         
-        # Update heading from gyro
-        now = time.monotonic()
-        dt = now - last_time
-        last_time = now
-        
-        raw = _imu.get_raw_gyr_data()
-        gz_dps = (raw[2] - _gyro_bias) / GYRO_SENSITIVITY
-        heading += gz_dps * dt
-        
         # Calculate distance error and speed
         error_counts = target_counts - avg_counts
         error_inches = error_counts / COUNTS_PER_INCH
         speed = max(MOVE_MIN_SPEED, min(MOVE_MAX_SPEED, error_inches * MOVE_KP))
         
-        # Calculate heading correction
-        # If heading > 0 (drifting CCW), we need to turn right (positive correction)
-        # If heading < 0 (drifting CW), we need to turn left (negative correction)
-        correction = heading * HEADING_KP
+        # Encoder-based heading correction
+        # If right > left, robot drifted CCW, need to speed up left (positive correction)
+        # If left > right, robot drifted CW, need to speed up right (negative correction)
+        encoder_diff = right_counts - left_counts
+        correction = encoder_diff * HEADING_KP
         
         _set_drive_motors(speed, forward, correction)
         
@@ -243,7 +230,8 @@ def move(distance_inches):
     if not forward:
         actual_inches = -actual_inches
     
-    print(f"Done! Moved {actual_inches:.1f} in (heading drift: {heading:.1f} deg)")
+    encoder_diff = right_counts - left_counts
+    print(f"Done! Moved {actual_inches:.1f} in (encoder diff: {encoder_diff:.0f} counts)")
     return actual_inches
 
 
