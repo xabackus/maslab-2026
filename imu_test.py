@@ -82,16 +82,38 @@ def _stop_motors():
     _raven.set_motor_speed_factor(RIGHT_MOTOR, 0)
 
 
-def _set_turn_motors(speed, clockwise):
+def _set_turn_motors_balanced(speed, clockwise):
+    """
+    Set motors for turning in place with encoder balancing.
+    Adjusts individual wheel speeds to minimize translational drift.
+    """
     speed = max(0, min(100, abs(speed)))
     if speed == 0:
         _stop_motors()
-    elif clockwise:
-        _raven.set_motor_speed_factor(LEFT_MOTOR, speed, reverse=True)
-        _raven.set_motor_speed_factor(RIGHT_MOTOR, speed, reverse=INVERT_RIGHT_MOTOR)
+        return
+    
+    # Read encoder counts
+    left_counts = abs(_raven.get_motor_encoder(LEFT_MOTOR))
+    right_counts = abs(_raven.get_motor_encoder(RIGHT_MOTOR))
+    
+    # Calculate imbalance and correction
+    diff = left_counts - right_counts
+    correction = diff * 0.01  # Small correction factor
+    correction = max(-5, min(5, correction))  # Limit correction
+    
+    left_speed = speed - correction
+    right_speed = speed + correction
+    
+    # Clamp speeds
+    left_speed = max(0, min(100, left_speed))
+    right_speed = max(0, min(100, right_speed))
+    
+    if clockwise:
+        _raven.set_motor_speed_factor(LEFT_MOTOR, left_speed, reverse=True)
+        _raven.set_motor_speed_factor(RIGHT_MOTOR, right_speed, reverse=INVERT_RIGHT_MOTOR)
     else:
-        _raven.set_motor_speed_factor(LEFT_MOTOR, speed, reverse=False)
-        _raven.set_motor_speed_factor(RIGHT_MOTOR, speed, reverse=not INVERT_RIGHT_MOTOR)
+        _raven.set_motor_speed_factor(LEFT_MOTOR, left_speed, reverse=False)
+        _raven.set_motor_speed_factor(RIGHT_MOTOR, right_speed, reverse=not INVERT_RIGHT_MOTOR)
 
 
 def _get_bno085_heading():
@@ -136,6 +158,10 @@ def turn_and_compare(degrees):
     if degrees == 0:
         return 0.0, 0.0
     
+    # Reset encoders for balanced turning
+    _raven.set_motor_encoder(LEFT_MOTOR, 0)
+    _raven.set_motor_encoder(RIGHT_MOTOR, 0)
+    
     clockwise = degrees < 0
     target = abs(degrees)
     
@@ -175,7 +201,7 @@ def turn_and_compare(degrees):
         
         error = target - progress
         speed = max(TURN_MIN_SPEED, min(TURN_MAX_SPEED, error * 1.0))  # Higher Kp for faster slowdown
-        _set_turn_motors(speed, clockwise)
+        _set_turn_motors_balanced(speed, clockwise)
         
         time.sleep(0.01)
     
@@ -215,7 +241,7 @@ def turn_and_compare(degrees):
             correction_cw = not clockwise
         
         # Small correction burst
-        _set_turn_motors(CORRECTION_SPEED, correction_cw)
+        _set_turn_motors_balanced(CORRECTION_SPEED, correction_cw)
         time.sleep(0.05)  # Brief pulse
         _stop_motors()
         time.sleep(0.2)   # Let it settle
