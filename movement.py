@@ -6,20 +6,22 @@ Robot Movement Control (Imperial Units)
 
 import time
 import math
-from smbus2 import SMBus
+import board
+import busio
+from math import sqrt, atan2, pi
 from raven import Raven
-from bmi270.BMI270 import BMI270
+from adafruit_bno08x.i2c import BNO08X_I2C
+from adafruit_bno08x import BNO_REPORT_ROTATION_VECTOR
 
 # Motor configuration
 LEFT_MOTOR = Raven.MotorChannel.CH2
 RIGHT_MOTOR = Raven.MotorChannel.CH1
 INVERT_RIGHT_MOTOR = True
 
-# Turn parameters (gyro-based)
+# Turn parameters
 TURN_MAX_SPEED = 40
 TURN_MIN_SPEED = 15
 TURN_KP = 0.5
-GYRO_SENSITIVITY = 16.384
 
 # Move parameters (encoder-based)
 MOVE_MAX_SPEED = 40
@@ -38,35 +40,23 @@ COUNTS_PER_INCH = ENCODER_COUNTS_PER_REV / WHEEL_CIRCUMFERENCE_INCHES  # ~262.9 
 # Global state
 _imu = None
 _raven = None
-_gyro_bias = 0
 _initialized = False
 
 
 def _init():
     """Initialize IMU and motor controller."""
-    global _imu, _raven, _gyro_bias, _initialized
+    global _imu, _raven, _initialized
     if _initialized:
         return
     
-    # Reset BMI270
-    bus = SMBus(1)
-    bus.write_byte_data(0x68, 0x7E, 0xB6)
+    # Init BNO085 IMU
+    print("Initializing BNO085...")
+    i2c = busio.I2C(board.SCL, board.SDA, frequency=800000)
+    _imu = BNO08X_I2C(i2c)
+    _imu.enable_feature(BNO_REPORT_ROTATION_VECTOR)
+    
+    # Wait for first reading
     time.sleep(0.1)
-    bus.write_byte_data(0x68, 0x7C, 0x00)
-    time.sleep(0.01)
-    bus.close()
-
-    _imu = BMI270(i2c_addr=0x68)
-    _imu.load_config_file()
-    _imu.enable_gyr()
-
-    # Calibrate gyro
-    print("Calibrating gyro...")
-    total = 0
-    for _ in range(100):
-        total += _imu.get_raw_gyr_data()[2]
-        time.sleep(0.005)
-    _gyro_bias = total / 100
 
     # Init Raven motor controller
     _raven = Raven()
@@ -83,6 +73,44 @@ def _stop_motors():
     """Stop both motors."""
     _raven.set_motor_speed_factor(LEFT_MOTOR, 0)
     _raven.set_motor_speed_factor(RIGHT_MOTOR, 0)
+
+
+def _get_heading():
+    """Get current heading in degrees (0-360, clockwise)."""
+    quat_i, quat_j, quat_k, quat_real = _imu.quaternion
+    
+    # Normalize quaternion
+    norm = sqrt(quat_real**2 + quat_i**2 + quat_j**2 + quat_k**2)
+    qw = quat_real / norm
+    qx = quat_i / norm
+    qy = quat_j / norm
+    qz = quat_k / norm
+    
+    # Calculate yaw from quaternion
+    t3 = 2.0 * (qw * qz + qx * qy)
+    t4 = 1.0 - 2.0 * (qy * qy + qz * qz)
+    yaw_raw = atan2(t3, t4) * 180.0 / pi
+    
+    # Convert to 0-360 clockwise
+    if yaw_raw > 0:
+        return 360 - yaw_raw
+    else:
+        return abs(yaw_raw)
+
+
+def _get_rotation(start_heading, current_heading):
+    """
+    Calculate rotation from start to current heading.
+    Returns degrees: positive = CCW, negative = CW.
+    """
+    diff = current_heading - start_heading
+    # Normalize to -180 to 180
+    while diff > 180:
+        diff -= 360
+    while diff < -180:
+        diff += 360
+    # Negate because heading is clockwise (CW = increasing heading)
+    return -diff
 
 
 def _set_turn_motors(speed, clockwise):
@@ -129,7 +157,7 @@ def turn(degrees):
     """
     Turn the robot by specified degrees.
     Positive = counter-clockwise, negative = clockwise.
-    Uses gyroscope for accurate turning.
+    Uses BNO085 absolute heading for accurate turning.
     
     Returns actual angle turned.
     """
@@ -138,23 +166,25 @@ def turn(degrees):
     if degrees == 0:
         return 0.0
     
-    # Positive degrees = counter-clockwise, so clockwise = (degrees < 0)
     clockwise = degrees < 0
     target = abs(degrees)
-    angle = 0.0
-    last_time = time.monotonic()
-
+    
+    start_heading = _get_heading()
+    
     print(f"Turning {'CW' if clockwise else 'CCW'} {target:.1f} deg...")
 
-    while angle < target:
-        raw = _imu.get_raw_gyr_data()
-        gz_dps = (raw[2] - _gyro_bias) / GYRO_SENSITIVITY
+    while True:
+        rotation = _get_rotation(start_heading, _get_heading())
         
-        now = time.monotonic()
-        dt = now - last_time
-        last_time = now
+        # rotation is positive for CCW, negative for CW
+        # Check if we're turning in the right direction and have reached target
+        if clockwise:
+            angle = -rotation  # CW rotation should give positive progress
+        else:
+            angle = rotation   # CCW rotation should give positive progress
         
-        angle += abs(gz_dps) * dt
+        if angle >= target:
+            break
         
         error = target - angle
         speed = max(TURN_MIN_SPEED, min(TURN_MAX_SPEED, error * TURN_KP))
@@ -164,7 +194,7 @@ def turn(degrees):
 
     _stop_motors()
     
-    actual = -angle if clockwise else angle
+    actual = _get_rotation(start_heading, _get_heading())
     print(f"Done! Turned {actual:.1f} deg")
     return actual
 
