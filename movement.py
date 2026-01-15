@@ -114,16 +114,37 @@ def _get_rotation(start_heading, current_heading):
 
 
 def _set_turn_motors(speed, clockwise):
-    """Set motors for turning in place."""
+    """
+    Set motors for turning in place with encoder balancing.
+    Adjusts individual wheel speeds to minimize translational drift.
+    """
     speed = max(0, min(100, abs(speed)))
     if speed == 0:
         _stop_motors()
-    elif clockwise:
-        _raven.set_motor_speed_factor(LEFT_MOTOR, speed, reverse=True)
-        _raven.set_motor_speed_factor(RIGHT_MOTOR, speed, reverse=INVERT_RIGHT_MOTOR)
+        return
+    
+    # Read encoder counts
+    left_counts = abs(_raven.get_motor_encoder(LEFT_MOTOR))
+    right_counts = abs(_raven.get_motor_encoder(RIGHT_MOTOR))
+    
+    # Calculate imbalance and correction
+    diff = left_counts - right_counts
+    correction = diff * 0.01  # Small correction factor
+    correction = max(-5, min(5, correction))  # Limit correction
+    
+    left_speed = speed - correction
+    right_speed = speed + correction
+    
+    # Clamp speeds
+    left_speed = max(0, min(100, left_speed))
+    right_speed = max(0, min(100, right_speed))
+    
+    if clockwise:
+        _raven.set_motor_speed_factor(LEFT_MOTOR, left_speed, reverse=True)
+        _raven.set_motor_speed_factor(RIGHT_MOTOR, right_speed, reverse=INVERT_RIGHT_MOTOR)
     else:
-        _raven.set_motor_speed_factor(LEFT_MOTOR, speed, reverse=False)
-        _raven.set_motor_speed_factor(RIGHT_MOTOR, speed, reverse=not INVERT_RIGHT_MOTOR)
+        _raven.set_motor_speed_factor(LEFT_MOTOR, left_speed, reverse=False)
+        _raven.set_motor_speed_factor(RIGHT_MOTOR, right_speed, reverse=not INVERT_RIGHT_MOTOR)
 
 
 def _set_drive_motors(speed, forward, correction=0):
@@ -165,6 +186,10 @@ def turn(degrees):
     
     if degrees == 0:
         return 0.0
+    
+    # Reset encoders for balanced turning
+    _raven.set_motor_encoder(LEFT_MOTOR, 0)
+    _raven.set_motor_encoder(RIGHT_MOTOR, 0)
     
     clockwise = degrees < 0
     target = abs(degrees)
