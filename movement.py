@@ -20,7 +20,7 @@ INVERT_RIGHT_MOTOR = True
 
 # Turn parameters
 TURN_MAX_SPEED = 40
-TURN_MIN_SPEED = 15
+TURN_MIN_SPEED = 10
 TURN_KP = 0.5
 
 # Move parameters (encoder-based)
@@ -169,32 +169,79 @@ def turn(degrees):
     clockwise = degrees < 0
     target = abs(degrees)
     
-    start_heading = _get_heading()
+    # Track cumulative rotation
+    last_heading = _get_heading()
+    cumulative = 0.0
     
     print(f"Turning {'CW' if clockwise else 'CCW'} {target:.1f} deg...")
 
+    # Main turn - stop a bit early to account for momentum
+    stopping_threshold = target - 3.0
+    
     while True:
-        rotation = _get_rotation(start_heading, _get_heading())
+        current_heading = _get_heading()
+        delta = _get_rotation(last_heading, current_heading)
+        cumulative += delta
+        last_heading = current_heading
         
-        # rotation is positive for CCW, negative for CW
-        # Check if we're turning in the right direction and have reached target
-        if clockwise:
-            angle = -rotation  # CW rotation should give positive progress
-        else:
-            angle = rotation   # CCW rotation should give positive progress
+        progress = abs(cumulative)
         
-        if angle >= target:
+        if progress >= stopping_threshold:
             break
         
-        error = target - angle
-        speed = max(TURN_MIN_SPEED, min(TURN_MAX_SPEED, error * TURN_KP))
+        error = target - progress
+        speed = max(TURN_MIN_SPEED, min(TURN_MAX_SPEED, error * 1.0))  # Higher Kp
         _set_turn_motors(speed, clockwise)
         
         time.sleep(0.01)
 
     _stop_motors()
+    time.sleep(0.3)  # Let momentum settle
     
-    actual = _get_rotation(start_heading, _get_heading())
+    # Update reading after settling
+    current_heading = _get_heading()
+    delta = _get_rotation(last_heading, current_heading)
+    cumulative += delta
+    last_heading = current_heading
+    
+    # Fine correction phase - very gentle pulses
+    CORRECTION_SPEED = 8
+    TOLERANCE = 2.0
+    
+    correction_attempts = 0
+    max_attempts = 3
+    
+    while correction_attempts < max_attempts:
+        current_heading = _get_heading()
+        delta = _get_rotation(last_heading, current_heading)
+        cumulative += delta
+        last_heading = current_heading
+        
+        error = target - abs(cumulative)
+        
+        if abs(error) <= TOLERANCE:
+            break
+        
+        # Determine correction direction
+        if error > 0:
+            correction_cw = clockwise  # Need more rotation
+        else:
+            correction_cw = not clockwise  # Overshot
+        
+        # Small correction pulse
+        _set_turn_motors(CORRECTION_SPEED, correction_cw)
+        time.sleep(0.05)
+        _stop_motors()
+        time.sleep(0.2)
+        
+        correction_attempts += 1
+    
+    # Final reading
+    current_heading = _get_heading()
+    delta = _get_rotation(last_heading, current_heading)
+    cumulative += delta
+    
+    actual = cumulative if not clockwise else -abs(cumulative)
     print(f"Done! Turned {actual:.1f} deg")
     return actual
 
