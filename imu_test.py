@@ -127,7 +127,7 @@ def _get_bno085_rotation(start_heading, current_heading):
 def turn_and_compare(degrees):
     """
     Turn the robot and measure with both IMUs simultaneously.
-    Uses BMI270 for control loop, records both IMU readings.
+    Uses BNO085 for control loop (more accurate), records both IMU readings.
     
     Returns (bmi270_angle, bno085_angle)
     """
@@ -148,38 +148,47 @@ def turn_and_compare(degrees):
     
     print(f"Turning {'CW' if clockwise else 'CCW'} {target:.1f} deg...")
     
-    # Use BMI270 for control loop
-    while bmi270_angle < target:
-        # Read BMI270 gyro
-        raw = _bmi270.get_raw_gyr_data()
-        gz_dps = (raw[2] - _gyro_bias) / BMI270_GYRO_SENSITIVITY
-        
+    # Use BNO085 for control loop
+    while True:
+        # Update BMI270 integrated angle
         now = time.monotonic()
         dt = now - last_time
         last_time = now
         
+        raw = _bmi270.get_raw_gyr_data()
+        gz_dps = (raw[2] - _gyro_bias) / BMI270_GYRO_SENSITIVITY
         bmi270_angle += abs(gz_dps) * dt
         
-        error = target - bmi270_angle
+        # Get BNO085 rotation for control
+        bno085_rotation = _get_bno085_rotation(bno085_start, _get_bno085_heading())
+        
+        if clockwise:
+            bno085_progress = -bno085_rotation
+        else:
+            bno085_progress = bno085_rotation
+        
+        if bno085_progress >= target:
+            break
+        
+        error = target - bno085_progress
         speed = max(TURN_MIN_SPEED, min(TURN_MAX_SPEED, error * TURN_KP))
         _set_turn_motors(speed, clockwise)
         
         time.sleep(0.01)
     
     _stop_motors()
-    time.sleep(0.1)  # Let BNO085 settle
+    time.sleep(0.1)  # Let readings settle
     
-    # Get final BNO085 reading
-    bno085_angle = _get_bno085_rotation(bno085_start, _get_bno085_heading())
+    # Final readings
+    bno085_final = _get_bno085_rotation(bno085_start, _get_bno085_heading())
     
     # Apply sign convention
     if clockwise:
         bmi270_result = -bmi270_angle
-        # bno085_angle already has correct sign from _get_bno085_rotation
     else:
         bmi270_result = bmi270_angle
     
-    bno085_result = bno085_angle
+    bno085_result = bno085_final
     
     return bmi270_result, bno085_result
 
