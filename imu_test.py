@@ -159,13 +159,9 @@ def turn_and_compare(degrees):
         gz_dps = (raw[2] - _gyro_bias) / BMI270_GYRO_SENSITIVITY
         bmi270_angle += abs(gz_dps) * dt
         
-        # Get BNO085 rotation for control
+        # Get BNO085 rotation for control (use absolute value)
         bno085_rotation = _get_bno085_rotation(bno085_start, _get_bno085_heading())
-        
-        if clockwise:
-            bno085_progress = -bno085_rotation
-        else:
-            bno085_progress = bno085_rotation
+        bno085_progress = abs(bno085_rotation)
         
         if bno085_progress >= target:
             break
