@@ -143,24 +143,26 @@ def turn_and_compare(degrees):
     bmi270_angle = 0.0
     last_time = time.monotonic()
     
-    # BNO085 state - track cumulative rotation to avoid 180° wrap problem
+    # BNO085 state - track cumulative rotation
     last_heading = _get_bno085_heading()
     bno085_cumulative = 0.0
     
     print(f"Turning {'CW' if clockwise else 'CCW'} {target:.1f} deg...")
     
-    # Main turn loop
+    # Main turn - stop a bit early to account for momentum
+    stopping_threshold = target - 3.0  # Stop 3 degrees early
+    
     while True:
-        # Update BMI270 integrated angle
         now = time.monotonic()
         dt = now - last_time
         last_time = now
         
+        # Update BMI270
         raw = _bmi270.get_raw_gyr_data()
         gz_dps = (raw[2] - _gyro_bias) / BMI270_GYRO_SENSITIVITY
         bmi270_angle += abs(gz_dps) * dt
         
-        # Update BNO085 cumulative rotation (small deltas don't wrap)
+        # Update BNO085 cumulative
         current_heading = _get_bno085_heading()
         delta = _get_bno085_rotation(last_heading, current_heading)
         bno085_cumulative += delta
@@ -168,57 +170,65 @@ def turn_and_compare(degrees):
         
         progress = abs(bno085_cumulative)
         
-        if progress >= target:
+        if progress >= stopping_threshold:
             break
         
         error = target - progress
-        speed = max(TURN_MIN_SPEED, min(TURN_MAX_SPEED, error * TURN_KP))
+        speed = max(TURN_MIN_SPEED, min(TURN_MAX_SPEED, error * 1.0))  # Higher Kp for faster slowdown
         _set_turn_motors(speed, clockwise)
         
         time.sleep(0.01)
     
     _stop_motors()
-    time.sleep(0.2)  # Let readings settle
+    time.sleep(0.3)  # Let momentum settle
     
-    # Check for overshoot and correct
+    # Update readings after settling
     current_heading = _get_bno085_heading()
     delta = _get_bno085_rotation(last_heading, current_heading)
     bno085_cumulative += delta
     last_heading = current_heading
     
-    overshoot = abs(bno085_cumulative) - target
-    if overshoot > 2.0:  # Only correct if overshoot > 2 degrees
-        print(f"  Correcting overshoot of {overshoot:.1f} deg...")
-        correction_target = overshoot
-        
-        while True:
-            current_heading = _get_bno085_heading()
-            delta = _get_bno085_rotation(last_heading, current_heading)
-            bno085_cumulative += delta
-            last_heading = current_heading
-            
-            correction_progress = target - abs(bno085_cumulative) + overshoot
-            
-            if correction_progress >= correction_target or abs(bno085_cumulative) <= target:
-                break
-            
-            error = correction_target - correction_progress
-            speed = max(TURN_MIN_SPEED, min(TURN_MAX_SPEED, error * TURN_KP))
-            _set_turn_motors(speed, not clockwise)  # Reverse direction
-            
-            time.sleep(0.01)
-        
-        _stop_motors()
-        time.sleep(0.1)
+    # Fine correction phase - very gentle
+    CORRECTION_SPEED = 8  # Very slow
+    TOLERANCE = 2.0  # Accept within 2 degrees
     
-    # Update BMI270 one more time for final reading
-    raw = _bmi270.get_raw_gyr_data()
-    gz_dps = (raw[2] - _gyro_bias) / BMI270_GYRO_SENSITIVITY
+    correction_attempts = 0
+    max_attempts = 3
+    
+    while correction_attempts < max_attempts:
+        current_heading = _get_bno085_heading()
+        delta = _get_bno085_rotation(last_heading, current_heading)
+        bno085_cumulative += delta
+        last_heading = current_heading
+        
+        error = target - abs(bno085_cumulative)
+        
+        if abs(error) <= TOLERANCE:
+            break
+        
+        # Determine correction direction
+        if error > 0:
+            # Need to turn more in original direction
+            correction_cw = clockwise
+        else:
+            # Overshot - turn back
+            correction_cw = not clockwise
+        
+        # Small correction burst
+        _set_turn_motors(CORRECTION_SPEED, correction_cw)
+        time.sleep(0.05)  # Brief pulse
+        _stop_motors()
+        time.sleep(0.2)   # Let it settle
+        
+        correction_attempts += 1
+    
+    # Final readings
     now = time.monotonic()
     dt = now - last_time
+    raw = _bmi270.get_raw_gyr_data()
+    gz_dps = (raw[2] - _gyro_bias) / BMI270_GYRO_SENSITIVITY
     bmi270_angle += abs(gz_dps) * dt
     
-    # Final BNO085 reading
     current_heading = _get_bno085_heading()
     delta = _get_bno085_rotation(last_heading, current_heading)
     bno085_cumulative += delta
