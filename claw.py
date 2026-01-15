@@ -6,8 +6,8 @@ from raven import Raven
 
 # Configuration - adjust these based on your claw
 SERVO_CHANNEL = Raven.ServoChannel.CH4
-OPEN_POSITION = 90      # Adjust if open/close are reversed
-CLOSE_POSITION = -90
+OPEN_POSITION = -90      # Adjust if open/close are reversed
+CLOSE_POSITION = 90
 
 _raven = None
 
