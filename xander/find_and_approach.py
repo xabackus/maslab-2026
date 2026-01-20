@@ -7,6 +7,7 @@ then drives toward it until 12 inches away.
 import pyrealsense2 as rs
 import numpy as np
 import time
+import math
 import board
 import busio
 from math import sqrt, atan2, pi
@@ -36,15 +37,48 @@ HORIZONTAL_FOV_DEG = 87.0
 VERTICAL_FOV_DEG = 58.0
 IMAGE_WIDTH = 640
 IMAGE_HEIGHT = 480
-DEG_PER_PIXEL = HORIZONTAL_FOV_DEG / IMAGE_WIDTH
+DEG_PER_PIXEL_H = HORIZONTAL_FOV_DEG / IMAGE_WIDTH
+DEG_PER_PIXEL_V = VERTICAL_FOV_DEG / IMAGE_HEIGHT
 
-# Floor filtering - ignore pixels below this row (cuts off bottom portion of image)
-# Adjust based on camera mount height/angle. Higher value = cut more of bottom.
-FLOOR_CUTOFF_ROW = int(IMAGE_HEIGHT * 0.7)  # Ignore bottom 30% of image
+# Ground filtering - geometric calculation
+# Camera lens is 40mm above ground, use 30mm for safety margin (assume lower)
+CAMERA_HEIGHT_M = 0.030  # Conservative estimate (actual 40mm, using 30mm)
+GROUND_DISTANCE_MARGIN_M = 0.05  # Extra 5cm margin - if within this of calculated ground, call it ground
 
 # Patch-based detection
 PATCH_SIZE = 20  # 20x20 pixel patches
 MIN_VALID_PIXELS_IN_PATCH = 0.5  # At least 50% of patch must have valid depth
+
+
+def _is_ground(y_pixel, distance_m):
+    """
+    Check if a pixel at row y with given distance is likely ground.
+    Uses geometry: camera at height h, pixel at angle below horizontal.
+    """
+    # Calculate angle below horizontal (positive = looking down)
+    center_y = IMAGE_HEIGHT / 2
+    angle_deg = (y_pixel - center_y) * DEG_PER_PIXEL_V
+    
+    if angle_deg <= 0:
+        # Looking up or horizontal, can't be ground
+        return False
+    
+    angle_rad = math.radians(angle_deg)
+    
+    # Distance at which this ray would hit the ground plane
+    # d = h / sin(angle)
+    sin_angle = math.sin(angle_rad)
+    if sin_angle < 0.01:  # Nearly horizontal, avoid division issues
+        return False
+    
+    d_ground = CAMERA_HEIGHT_M / sin_angle
+    
+    # If measured distance is close to or greater than ground distance, it's likely floor
+    # Be generous - we'd rather miss an object than chase the floor
+    if distance_m >= (d_ground - GROUND_DISTANCE_MARGIN_M):
+        return True
+    
+    return False
 
 # Global state
 _raven = None
@@ -167,7 +201,7 @@ def _drive_forward(speed):
 def find_closest_object():
     """
     Find the closest object in the camera's field of view.
-    Uses patch-based detection for noise robustness and filters out floor.
+    Uses patch-based detection for noise robustness and geometric ground filtering.
     Returns (x_pixel, y_pixel, distance_m) or None if nothing found.
     """
     frames = _pipeline.wait_for_frames()
@@ -179,19 +213,23 @@ def find_closest_object():
     min_patch_dist = float('inf')
     min_patch_x, min_patch_y = 0, 0
     
-    # Scan image in patches, excluding floor region
-    for patch_y in range(0, FLOOR_CUTOFF_ROW - PATCH_SIZE, PATCH_SIZE):
+    # Scan image in patches
+    for patch_y in range(0, IMAGE_HEIGHT - PATCH_SIZE, PATCH_SIZE):
         for patch_x in range(0, IMAGE_WIDTH - PATCH_SIZE, PATCH_SIZE):
             
-            # Collect valid depths in this patch
+            # Collect valid depths in this patch (excluding ground pixels)
             patch_depths = []
+            patch_center_y = patch_y + PATCH_SIZE // 2
+            
             for y in range(patch_y, patch_y + PATCH_SIZE, 2):  # Sample every 2 pixels for speed
                 for x in range(patch_x, patch_x + PATCH_SIZE, 2):
                     d = depth_frame.get_distance(x, y)
                     if 0.2 < d < 5.0:  # Valid range: 20cm to 5m
-                        patch_depths.append(d)
+                        # Check if this pixel is ground
+                        if not _is_ground(y, d):
+                            patch_depths.append(d)
             
-            # Check if patch has enough valid pixels
+            # Check if patch has enough valid non-ground pixels
             expected_samples = (PATCH_SIZE // 2) ** 2
             if len(patch_depths) < expected_samples * MIN_VALID_PIXELS_IN_PATCH:
                 continue
@@ -199,11 +237,15 @@ def find_closest_object():
             # Use median distance for this patch (robust to outliers)
             patch_median = np.median(patch_depths)
             
+            # Double-check the median isn't ground at patch center
+            if _is_ground(patch_center_y, patch_median):
+                continue
+            
             if patch_median < min_patch_dist:
                 min_patch_dist = patch_median
                 # Return center of patch
                 min_patch_x = patch_x + PATCH_SIZE // 2
-                min_patch_y = patch_y + PATCH_SIZE // 2
+                min_patch_y = patch_center_y
     
     if min_patch_dist == float('inf'):
         return None
@@ -212,7 +254,7 @@ def find_closest_object():
 
 
 def get_center_distance():
-    """Get distance to object at center of view (above floor cutoff)."""
+    """Get distance to object at center of view, filtering out ground."""
     frames = _pipeline.wait_for_frames()
     depth_frame = frames.get_depth_frame()
     
@@ -220,18 +262,17 @@ def get_center_distance():
         return None
     
     cx = IMAGE_WIDTH // 2
-    # Sample from middle of valid region (not center of full image)
-    cy = FLOOR_CUTOFF_ROW // 2
+    cy = IMAGE_HEIGHT // 2
     region_size = 30
     
     distances = []
     for x in range(cx - region_size, cx + region_size, 5):
         for y in range(cy - region_size, cy + region_size, 5):
-            if y >= FLOOR_CUTOFF_ROW:
-                continue
             d = depth_frame.get_distance(x, y)
             if 0.1 < d < 5.0:
-                distances.append(d)
+                # Only include if not ground
+                if not _is_ground(y, d):
+                    distances.append(d)
     
     if not distances:
         return None
@@ -350,9 +391,9 @@ def find_turn_approach():
         base_speed = max(MIN_DRIVE_SPEED, min(DRIVE_SPEED, error * 50))
         
         # Calculate steering correction based on x offset
-        # Positive x_offset = object is right of center = need to turn right = slow left, speed right
-        # Negative x_offset = object is left of center = need to turn left = speed left, slow right
-        steering = x_offset * STEERING_KP
+        # Positive x_offset = object is right of center = need to turn right = speed up left, slow right
+        # Negative x_offset = object is left of center = need to turn left = slow left, speed up right
+        steering = -x_offset * STEERING_KP
         steering = max(-MAX_STEERING, min(MAX_STEERING, steering))
         
         # Apply encoder-based straight-line correction on top of visual steering
