@@ -213,11 +213,11 @@ def find_cans(color_image, depth_frame, target_color=None):
     cans = []
     for indices in clusters:
         # Combined bounding box
-        cluster_boxes = [boxes[i] for i in indices]
-        x_min = min(b[0] for b in cluster_boxes)
-        y_min = min(b[1] for b in cluster_boxes)
-        x_max = max(b[0] + b[2] for b in cluster_boxes)
-        y_max = max(b[1] + b[3] for b in cluster_boxes)
+        group_boxes = [boxes[i] for i in indices]
+        x_min = min(b[0] for b in group_boxes)
+        y_min = min(b[1] for b in group_boxes)
+        x_max = max(b[0] + b[2] for b in group_boxes)
+        y_max = max(b[1] + b[3] for b in group_boxes)
         
         w = x_max - x_min
         h = y_max - y_min
