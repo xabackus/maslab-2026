@@ -284,13 +284,29 @@ def turn(degrees):
     return cumulative if not clockwise else -abs(cumulative)
 
 
+def get_closest_object_x_and_distance():
+    """
+    Find closest object and return its x position and distance.
+    Returns (x_offset_from_center, distance_m) or (None, None) if not found.
+    x_offset: negative = object is left of center, positive = object is right of center
+    """
+    result = find_closest_object()
+    if result is None:
+        return None, None
+    
+    obj_x, obj_y, obj_dist = result
+    x_offset = obj_x - (IMAGE_WIDTH // 2)
+    return x_offset, obj_dist
+
+
 def find_turn_approach():
     """
-    Main routine: find closest object, turn to face it, drive to 12 inches away.
+    Main routine: find closest object and drive toward it while keeping it centered.
+    Uses visual servoing to continuously correct heading.
     """
     _init()
     
-    # Step 1: Find closest object
+    # Initial scan
     print("\n=== SCANNING FOR CLOSEST OBJECT ===")
     result = find_closest_object()
     
@@ -301,38 +317,20 @@ def find_turn_approach():
     obj_x, obj_y, obj_dist = result
     print(f"Found object at pixel ({obj_x}, {obj_y}), distance: {obj_dist:.2f} m ({obj_dist/0.3048:.1f} ft)")
     
-    # Step 2: Calculate turn angle to center object
-    pixel_offset = obj_x - (IMAGE_WIDTH // 2)
-    turn_angle = -pixel_offset * DEG_PER_PIXEL  # Negative because positive pixel offset needs CW turn
-    
-    print(f"\n=== TURNING TO FACE OBJECT ===")
-    print(f"Pixel offset: {pixel_offset}, Turn angle: {turn_angle:.1f} deg")
-    
-    if abs(turn_angle) > 1.0:
-        actual_turn = turn(turn_angle)
-        print(f"Turned {actual_turn:.1f} deg")
-    else:
-        print("Object already centered, no turn needed")
-    
-    time.sleep(0.5)
-    
-    # Step 3: Verify object is centered
-    print("\n=== VERIFYING ALIGNMENT ===")
-    result = find_closest_object()
-    if result:
-        obj_x, obj_y, obj_dist = result
-        pixel_offset = obj_x - (IMAGE_WIDTH // 2)
-        print(f"Object now at pixel ({obj_x}, {obj_y}), offset: {pixel_offset} px, distance: {obj_dist:.2f} m")
-    
-    # Step 4: Drive toward object
-    print(f"\n=== APPROACHING OBJECT (target: 12 inches) ===")
-    
-    # Reset encoders for straight driving
+    # Reset encoders for straight driving baseline
     _raven.set_motor_encoder(LEFT_MOTOR, 0)
     _raven.set_motor_encoder(RIGHT_MOTOR, 0)
     
+    print(f"\n=== APPROACHING WITH VISUAL SERVOING (target: 12 inches) ===")
+    
+    # Visual servoing parameters
+    STEERING_KP = 0.15  # How aggressively to steer toward target
+    MAX_STEERING = 10   # Max speed differential for steering
+    CENTER_TOLERANCE_PX = 30  # Consider centered if within this many pixels
+    
     while True:
-        distance = get_center_distance()
+        # Get target position and distance
+        x_offset, distance = get_closest_object_x_and_distance()
         
         if distance is None:
             print("  Lost sight of object, stopping...")
@@ -340,22 +338,45 @@ def find_turn_approach():
             time.sleep(0.1)
             continue
         
+        # Check if we've reached target distance
         error = distance - TARGET_DISTANCE_M
         
-        if abs(error) <= TOLERANCE_M:
+        if error <= TOLERANCE_M:
             _stop_motors()
             print(f"Done! Stopped at {distance:.3f} m ({distance/0.3048:.1f} inches)")
             return True
         
-        if error < 0:
-            _stop_motors()
-            print(f"Reached target! At {distance:.3f} m ({distance/0.3048:.1f} inches)")
-            return True
+        # Calculate base forward speed (slow down as we approach)
+        base_speed = max(MIN_DRIVE_SPEED, min(DRIVE_SPEED, error * 50))
         
-        speed = max(MIN_DRIVE_SPEED, min(DRIVE_SPEED, error * 50))
-        _drive_forward(speed)
+        # Calculate steering correction based on x offset
+        # Positive x_offset = object is right of center = need to turn right = slow left, speed right
+        # Negative x_offset = object is left of center = need to turn left = speed left, slow right
+        steering = x_offset * STEERING_KP
+        steering = max(-MAX_STEERING, min(MAX_STEERING, steering))
         
-        print(f"  Distance: {distance:.2f} m ({distance/0.3048:.1f} in), driving at speed {speed:.0f}")
+        # Apply encoder-based straight-line correction on top of visual steering
+        left_counts = abs(_raven.get_motor_encoder(LEFT_MOTOR))
+        right_counts = abs(_raven.get_motor_encoder(RIGHT_MOTOR))
+        encoder_diff = right_counts - left_counts
+        encoder_correction = encoder_diff * HEADING_KP
+        encoder_correction = max(-3, min(3, encoder_correction))  # Smaller limit since we have visual
+        
+        # Combine: steering for centering target, encoder correction for drift
+        left_speed = base_speed + encoder_correction - steering
+        right_speed = base_speed - encoder_correction + steering
+        
+        # Clamp speeds
+        left_speed = max(0, min(100, left_speed))
+        right_speed = max(0, min(100, right_speed))
+        
+        # Drive
+        _raven.set_motor_speed_factor(LEFT_MOTOR, left_speed, reverse=True)
+        _raven.set_motor_speed_factor(RIGHT_MOTOR, right_speed, reverse=not INVERT_RIGHT_MOTOR)
+        
+        centered_str = "CENTERED" if abs(x_offset) < CENTER_TOLERANCE_PX else f"off by {x_offset:+d}px"
+        print(f"  Dist: {distance:.2f}m ({distance/0.3048:.0f}in) | {centered_str} | L:{left_speed:.0f} R:{right_speed:.0f}")
+        
         time.sleep(0.05)
 
 
