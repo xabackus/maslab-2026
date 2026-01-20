@@ -1,7 +1,5 @@
 """
 Can Detection Module
-Detects red, green, and yellow cans using HSV color filtering.
-Uses known can size + depth to validate detections.
 """
 
 import pyrealsense2 as rs
@@ -11,7 +9,6 @@ import json
 import os
 import math
 
-# Default HSV ranges - run color_calibrate.py to tune these for your lighting
 DEFAULT_COLORS = {
     'red': {'low': [0, 100, 100], 'high': [10, 255, 255]},
     'red2': {'low': [170, 100, 100], 'high': [180, 255, 255]},
@@ -19,34 +16,27 @@ DEFAULT_COLORS = {
     'yellow': {'low': [20, 100, 100], 'high': [35, 255, 255]},
 }
 
-# Detection parameters
 MIN_CONTOUR_AREA = 500
 MAX_CONTOUR_AREA = 50000
 IMAGE_WIDTH = 640
 IMAGE_HEIGHT = 480
 
-# Can dimensions (mini Pringles)
-CAN_HEIGHT_M = 0.121        # 4.75 inches
-CAN_DIAMETER_M = 0.077      # 3.033 inches
-
-# Camera geometry
+CAN_HEIGHT_M = 0.121
+CAN_DIAMETER_M = 0.077
 VFOV_DEG = 58.0
-FOCAL_LENGTH_PX = IMAGE_HEIGHT / (2 * math.tan(math.radians(VFOV_DEG / 2)))  # ~433
-
-# Size tolerance: allow 50% deviation from expected size
+FOCAL_LENGTH_PX = IMAGE_HEIGHT / (2 * math.tan(math.radians(VFOV_DEG / 2)))
 SIZE_TOLERANCE = 0.5
 
-# Merge blobs within this distance
-MERGE_DISTANCE = 50
+# Key parameter: merge blobs within this many pixels
+MERGE_DISTANCE = 80
 
 def load_colors():
     if os.path.exists('color_calibration.json'):
         with open('color_calibration.json', 'r') as f:
             print("Loaded color calibration from file")
             return json.load(f)
-    else:
-        print("Using default color values (run color_calibrate.py to tune)")
-        return DEFAULT_COLORS
+    print("Using default color values")
+    return DEFAULT_COLORS
 
 _colors = load_colors()
 _pipeline = None
@@ -76,100 +66,104 @@ def get_frames():
     return np.asanyarray(color_frame.get_data()), depth_frame
 
 
-def get_combined_mask(hsv_image):
-    """Get mask of all possible can colors (union of red, green, yellow)."""
+def get_combined_mask(hsv):
+    """Union of all color masks."""
     c = _colors
+    m_r1 = cv2.inRange(hsv, np.array(c['red']['low']), np.array(c['red']['high']))
+    m_r2 = cv2.inRange(hsv, np.array(c['red2']['low']), np.array(c['red2']['high']))
+    m_g = cv2.inRange(hsv, np.array(c['green']['low']), np.array(c['green']['high']))
+    m_y = cv2.inRange(hsv, np.array(c['yellow']['low']), np.array(c['yellow']['high']))
     
-    # Red (two ranges)
-    mask_r1 = cv2.inRange(hsv_image, np.array(c['red']['low']), np.array(c['red']['high']))
-    mask_r2 = cv2.inRange(hsv_image, np.array(c['red2']['low']), np.array(c['red2']['high']))
-    mask_red = cv2.bitwise_or(mask_r1, mask_r2)
+    mask = m_r1 | m_r2 | m_g | m_y
     
-    # Green
-    mask_green = cv2.inRange(hsv_image, np.array(c['green']['low']), np.array(c['green']['high']))
-    
-    # Yellow
-    mask_yellow = cv2.inRange(hsv_image, np.array(c['yellow']['low']), np.array(c['yellow']['high']))
-    
-    # Combine all
-    mask = cv2.bitwise_or(mask_red, cv2.bitwise_or(mask_green, mask_yellow))
-    
-    # Clean up
     kernel = np.ones((5, 5), np.uint8)
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
     mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
-    
     return mask
 
 
-def classify_blob_color(hsv_image, contour):
+def cluster_boxes(boxes, margin):
     """
-    Determine the dominant color of a blob by sampling its pixels.
-    Returns 'red', 'green', 'yellow', or None if can't determine.
+    Cluster bounding boxes that are within margin pixels.
+    Returns list of lists of indices.
+    """
+    n = len(boxes)
+    if n == 0:
+        return []
+    
+    parent = list(range(n))
+    
+    def find(i):
+        if parent[i] != i:
+            parent[i] = find(parent[i])
+        return parent[i]
+    
+    def union(i, j):
+        parent[find(i)] = find(j)
+    
+    def boxes_close(b1, b2):
+        x1, y1, w1, h1 = b1
+        x2, y2, w2, h2 = b2
+        return not (x1 + w1 + margin < x2 or 
+                    x2 + w2 + margin < x1 or 
+                    y1 + h1 + margin < y2 or 
+                    y2 + h2 + margin < y1)
+    
+    for i in range(n):
+        for j in range(i + 1, n):
+            if boxes_close(boxes[i], boxes[j]):
+                union(i, j)
+    
+    groups = {}
+    for i in range(n):
+        r = find(i)
+        groups.setdefault(r, []).append(i)
+    
+    return list(groups.values())
+
+
+def classify_region_color(hsv, mask):
+    """
+    Given HSV image and a mask, determine dominant color by hue voting.
     """
     c = _colors
-    
-    # Create mask for this contour
-    mask = np.zeros(hsv_image.shape[:2], dtype=np.uint8)
-    cv2.drawContours(mask, [contour], -1, 255, -1)
-    
-    # Get pixels inside contour
-    pixels = hsv_image[mask == 255]
-    if len(pixels) == 0:
+    pixels = hsv[mask > 0]
+    if len(pixels) < 20:
         return None
     
     hues = pixels[:, 0]
     sats = pixels[:, 1]
     
-    # Only consider saturated pixels (S > 100)
-    saturated = sats > 100
-    if np.sum(saturated) < 10:
+    # Only count saturated pixels
+    good = sats > 100
+    if np.sum(good) < 20:
         return None
+    hues = hues[good]
     
-    hues = hues[saturated]
+    # Vote
+    red_lo = c['red']['high'][0]
+    red_hi = c['red2']['low'][0]
+    green_lo = c['green']['low'][0]
+    green_hi = c['green']['high'][0]
+    yellow_lo = c['yellow']['low'][0]
+    yellow_hi = c['yellow']['high'][0]
     
-    # Count votes for each color based on hue
-    red_votes = np.sum((hues <= c['red']['high'][0]) | (hues >= c['red2']['low'][0]))
-    green_votes = np.sum((hues >= c['green']['low'][0]) & (hues <= c['green']['high'][0]))
-    yellow_votes = np.sum((hues >= c['yellow']['low'][0]) & (hues <= c['yellow']['high'][0]))
+    red_votes = np.sum((hues <= red_lo) | (hues >= red_hi))
+    green_votes = np.sum((hues >= green_lo) & (hues <= green_hi))
+    yellow_votes = np.sum((hues >= yellow_lo) & (hues <= yellow_hi))
     
     votes = {'red': red_votes, 'green': green_votes, 'yellow': yellow_votes}
     winner = max(votes, key=votes.get)
     
-    # Need at least 20% of pixels to agree
-    if votes[winner] < 0.2 * len(hues):
+    # Must have clear majority
+    total = len(hues)
+    if votes[winner] < 0.3 * total:
         return None
     
     return winner
 
 
-def expected_size_at_distance(distance):
-    """Return expected (width, height) in pixels for a can at given distance."""
-    if distance is None or distance < 0.1:
-        return None, None
-    w = CAN_DIAMETER_M * FOCAL_LENGTH_PX / distance
-    h = CAN_HEIGHT_M * FOCAL_LENGTH_PX / distance
-    return w, h
-
-
-def size_matches(bbox, distance):
-    """Check if bounding box size is consistent with a can at the given distance."""
-    if distance is None or distance < 0.1:
-        return True  # Can't verify, allow it
-    
-    x, y, w, h = bbox
-    exp_w, exp_h = expected_size_at_distance(distance)
-    
-    # Use the larger dimension for comparison (viewing angle affects which we see)
-    actual_size = max(w, h)
-    expected_size = max(exp_w, exp_h)
-    
-    ratio = actual_size / expected_size
-    return (1 - SIZE_TOLERANCE) < ratio < (1 + SIZE_TOLERANCE)
-
-
 def get_distance_at(depth_frame, cx, cy):
-    """Sample depth around a point, return median."""
     distances = []
     for dx in range(-5, 6, 2):
         for dy in range(-5, 6, 2):
@@ -181,135 +175,86 @@ def get_distance_at(depth_frame, cx, cy):
     return np.median(distances) if distances else None
 
 
-def boxes_close(box1, box2, margin):
-    """Check if two boxes are within margin pixels of each other."""
-    x1, y1, w1, h1 = box1
-    x2, y2, w2, h2 = box2
-    return not (x1 + w1 + margin < x2 or 
-                x2 + w2 + margin < x1 or 
-                y1 + h1 + margin < y2 or 
-                y2 + h2 + margin < y1)
-
-
-def merge_nearby(detections, margin=MERGE_DISTANCE):
-    """Merge detections of the same color that are close together."""
-    if len(detections) <= 1:
-        return detections
+def size_ok(w, h, distance):
+    """Check if size matches expected can size at distance."""
+    if distance is None or distance < 0.1:
+        return True
     
-    # Group by color
-    by_color = {}
-    for d in detections:
-        by_color.setdefault(d['color'], []).append(d)
+    exp_w = CAN_DIAMETER_M * FOCAL_LENGTH_PX / distance
+    exp_h = CAN_HEIGHT_M * FOCAL_LENGTH_PX / distance
     
-    merged = []
-    for color, dets in by_color.items():
-        # Union-find to cluster nearby detections
-        n = len(dets)
-        parent = list(range(n))
-        
-        def find(i):
-            if parent[i] != i:
-                parent[i] = find(parent[i])
-            return parent[i]
-        
-        def union(i, j):
-            parent[find(i)] = find(j)
-        
-        for i in range(n):
-            for j in range(i + 1, n):
-                if boxes_close(dets[i]['bbox'], dets[j]['bbox'], margin):
-                    union(i, j)
-        
-        # Group by root
-        groups = {}
-        for i in range(n):
-            groups.setdefault(find(i), []).append(i)
-        
-        # Merge each group into one detection
-        for indices in groups.values():
-            if len(indices) == 1:
-                merged.append(dets[indices[0]])
-            else:
-                # Combine bounding boxes
-                boxes = [dets[i]['bbox'] for i in indices]
-                x_min = min(b[0] for b in boxes)
-                y_min = min(b[1] for b in boxes)
-                x_max = max(b[0] + b[2] for b in boxes)
-                y_max = max(b[1] + b[3] for b in boxes)
-                
-                combined_box = (x_min, y_min, x_max - x_min, y_max - y_min)
-                total_area = sum(dets[i]['area'] for i in indices)
-                
-                # Use centroid of combined box
-                cx = x_min + (x_max - x_min) // 2
-                cy = y_min + (y_max - y_min) // 2
-                
-                # Average distance
-                dists = [dets[i]['distance'] for i in indices if dets[i]['distance']]
-                dist = np.median(dists) if dists else None
-                
-                merged.append({
-                    'color': color,
-                    'x': cx,
-                    'y': cy,
-                    'distance': dist,
-                    'area': total_area,
-                    'bbox': combined_box
-                })
+    # Compare largest dimension (viewing angle varies)
+    actual = max(w, h)
+    expected = max(exp_w, exp_h)
     
-    return merged
+    ratio = actual / expected
+    return (1 - SIZE_TOLERANCE) < ratio < (1 + SIZE_TOLERANCE)
 
 
 def find_cans(color_image, depth_frame, target_color=None):
-    """
-    Find cans in the image.
-    
-    Returns list of dicts: {color, x, y, distance, area, bbox}
-    """
     hsv = cv2.cvtColor(color_image, cv2.COLOR_BGR2HSV)
-    
-    # Get all colored blobs at once
     mask = get_combined_mask(hsv)
+    
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     
+    # Filter small contours and get bounding boxes
+    valid = [(c, cv2.boundingRect(c)) for c in contours 
+             if MIN_CONTOUR_AREA < cv2.contourArea(c) < MAX_CONTOUR_AREA]
+    
+    if not valid:
+        return []
+    
+    contour_list = [v[0] for v in valid]
+    boxes = [v[1] for v in valid]
+    
+    # Cluster nearby boxes
+    clusters = cluster_boxes(boxes, MERGE_DISTANCE)
+    
     cans = []
-    for contour in contours:
-        area = cv2.contourArea(contour)
-        if not (MIN_CONTOUR_AREA < area < MAX_CONTOUR_AREA):
-            continue
+    for indices in clusters:
+        # Combined bounding box
+        cluster_boxes = [boxes[i] for i in indices]
+        x_min = min(b[0] for b in cluster_boxes)
+        y_min = min(b[1] for b in cluster_boxes)
+        x_max = max(b[0] + b[2] for b in cluster_boxes)
+        y_max = max(b[1] + b[3] for b in cluster_boxes)
         
-        # Classify by dominant color
-        color = classify_blob_color(hsv, contour)
+        w = x_max - x_min
+        h = y_max - y_min
+        cx = x_min + w // 2
+        cy = y_min + h // 2
+        
+        # Create mask for this cluster's region
+        cluster_mask = np.zeros((IMAGE_HEIGHT, IMAGE_WIDTH), dtype=np.uint8)
+        for i in indices:
+            cv2.drawContours(cluster_mask, [contour_list[i]], -1, 255, -1)
+        
+        # Classify color of entire cluster
+        color = classify_region_color(hsv, cluster_mask)
         if color is None:
             continue
         
         if target_color and color != target_color:
             continue
         
-        x, y, w, h = cv2.boundingRect(contour)
-        cx, cy = x + w // 2, y + h // 2
-        
         distance = get_distance_at(depth_frame, cx, cy)
         
-        # Size check: does this blob match expected can size at this distance?
-        if not size_matches((x, y, w, h), distance):
+        # Size check
+        if not size_ok(w, h, distance):
             continue
+        
+        total_area = sum(cv2.contourArea(contour_list[i]) for i in indices)
         
         cans.append({
             'color': color,
             'x': cx,
             'y': cy,
             'distance': distance,
-            'area': area,
-            'bbox': (x, y, w, h)
+            'area': total_area,
+            'bbox': (x_min, y_min, w, h)
         })
     
-    # Merge nearby detections of same color
-    cans = merge_nearby(cans)
-    
-    # Sort by distance
     cans.sort(key=lambda c: c['distance'] if c['distance'] else float('inf'))
-    
     return cans
 
 
@@ -322,10 +267,9 @@ def find_closest_can(target_color=None):
     return cans[0] if cans else None
 
 
-def detect_and_display(show_window=True):
-    """Live detection. Press 'q' to quit."""
+def detect_and_display():
     init_camera()
-    print("Detecting cans... Press 'q' to quit")
+    print("Press 'q' to quit")
     
     while True:
         color_image, depth_frame = get_frames()
@@ -344,7 +288,7 @@ def detect_and_display(show_window=True):
                        cv2.FONT_HERSHEY_SIMPLEX, 0.6, color_bgr, 2)
             cv2.circle(display, (can['x'], can['y']), 5, color_bgr, -1)
         
-        cv2.putText(display, f"Found: {len(cans)} cans", (10, 30),
+        cv2.putText(display, f"Found: {len(cans)}", (10, 30),
                    cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 255, 255), 2)
         cv2.imshow('Can Detection', display)
         
