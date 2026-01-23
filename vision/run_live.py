@@ -31,9 +31,6 @@ def get_horizontal_distance(depth_raw_cm):
 
     We know cos(ANGLE) to be 0.5. 
     """
-    
-    if depth_raw_cm <= CAMERA_HEIGHT_CM:
-        return 0.0  # Invalid: depth can't be less than camera height
     return (0.5*depth_raw_cm)
 
 
