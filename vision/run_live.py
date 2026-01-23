@@ -11,7 +11,7 @@ import time
 import argparse
 import math
 
-from config import FRAME_WIDTH, FRAME_HEIGHT, ANGLE
+from config import FRAME_WIDTH, FRAME_HEIGHT, CAMERA_HEIGHT_CM, ANGLE
 from depth import RealSenseCamera
 from yolo import YOLODetector
 from hsv import BlueBoundaryDetector
@@ -29,7 +29,7 @@ def get_horizontal_distance(depth_raw_cm, ANGLE):
            |____\ Object
          horizontal
 
-    We can assume cos(ANGLE) to be 0.5. 
+    We know cos(ANGLE) to be 0.5. 
     """
     
     if depth_raw_cm <= CAMERA_HEIGHT_CM:
@@ -72,6 +72,7 @@ class LiveDetector:
         cv2.namedWindow('MASLAB Vision')
         cv2.setMouseCallback('MASLAB Vision', self._on_click)
         print(f"\nCamera height: {CAMERA_HEIGHT_CM}cm")
+        print(f"\nCamera Angle: {ANGLE} degreese") 
         print("Keys: q=quit, s=save, SPACE=pause, d=depth, CLICK=info\n")
 
         fps, fps_count, fps_time = 0, 0, time.time()
