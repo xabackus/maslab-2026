@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Live Detection [YOLO (7 classes) + HSV (blue boundary) with RealSense depth]
 
@@ -10,11 +9,32 @@ import cv2
 import numpy as np
 import time
 import argparse
+import math
 
-from config import FRAME_WIDTH, FRAME_HEIGHT
+from config import FRAME_WIDTH, FRAME_HEIGHT, ANGLE
 from depth import RealSenseCamera
 from yolo import YOLODetector
 from hsv import BlueBoundaryDetector
+
+
+def get_horizontal_distance(depth_raw_cm, ANGLE):
+    """
+    Convert raw depth (slant distance) to horizontal distance using trigonometry.
+
+        Camera
+           |\ANGLE
+           | \  depth_raw (hypotenuse)
+    height |  \
+           |   \
+           |____\ Object
+         horizontal
+
+    We can assume cos(ANGLE) to be 0.5. 
+    """
+    
+    if depth_raw_cm <= CAMERA_HEIGHT_CM:
+        return 0.0  # Invalid: depth can't be less than camera height
+    return (0.5*depth_raw_cm)
 
 
 class LiveDetector:
@@ -37,8 +57,13 @@ class LiveDetector:
         iy = max(0, min(int(y * h / FRAME_HEIGHT), h - 1))
         bgr = self.camera.color_image[iy, ix]
         hsv = cv2.cvtColor(self.camera.color_image[iy:iy+1, ix:ix+1], cv2.COLOR_BGR2HSV)[0, 0]
-        depth = self.camera.get_depth(ix, iy)
-        self.pixel_info = f"({ix},{iy}) RGB:{bgr[2]},{bgr[1]},{bgr[0]} HSV:{hsv[0]},{hsv[1]},{hsv[2]} D:{depth*100:.1f}cm"
+
+        # Get raw depth and calculate horizontal distance
+        depth_raw_m = self.camera.get_depth(ix, iy)
+        depth_raw_cm = depth_raw_m * 100
+        horizontal_cm = get_horizontal_distance(depth_raw_cm)
+
+        self.pixel_info = f"({ix},{iy}) RGB:{bgr[2]},{bgr[1]},{bgr[0]} HSV:{hsv[0]},{hsv[1]},{hsv[2]} Raw:{depth_raw_cm:.1f}cm Horiz:{horizontal_cm:.1f}cm"
         print(self.pixel_info)
 
     def run(self):
@@ -46,7 +71,8 @@ class LiveDetector:
         self.camera.start()
         cv2.namedWindow('MASLAB Vision')
         cv2.setMouseCallback('MASLAB Vision', self._on_click)
-        print("\nKeys: q=quit, s=save, SPACE=pause, d=depth, CLICK=info\n")
+        print(f"\nCamera height: {CAMERA_HEIGHT_CM}cm")
+        print("Keys: q=quit, s=save, SPACE=pause, d=depth, CLICK=info\n")
 
         fps, fps_count, fps_time = 0, 0, time.time()
         color_img, depth_img, yolo_dets, blue_dets = None, None, [], []
