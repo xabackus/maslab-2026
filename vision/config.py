@@ -32,6 +32,7 @@ _log = load_log()
 FRAME_WIDTH = _log.get('FRAME_WIDTH', 640)
 FRAME_HEIGHT = _log.get('FRAME_HEIGHT', 480)
 FRAME_RATE = _log.get('FRAME_RATE', 30)
+CAMERA_HEIGHT_CM = _log.get('CAMERA_HEIGHT_CM', 51)
 
 # Depth
 MIN_DEPTH_M = _log.get('MIN_DEPTH_M', 0.2)
