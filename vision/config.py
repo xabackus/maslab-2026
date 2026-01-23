@@ -75,4 +75,4 @@ HSV_BLUE = {
 }
 
 # Model path 
-MODEL_PATH = Path(__file__).parent / 'weights' / 'best.pt'
+MODEL_PATH = Path(__file__).parent / 'best.pt'
