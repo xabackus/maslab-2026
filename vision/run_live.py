@@ -17,7 +17,7 @@ from yolo import YOLODetector
 from hsv import BlueBoundaryDetector
 
 
-def get_horizontal_distance(depth_raw_cm, ANGLE):
+def get_horizontal_distance(depth_raw_cm):
     """
     Convert raw depth (slant distance) to horizontal distance using trigonometry.
 
