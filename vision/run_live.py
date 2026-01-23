@@ -29,9 +29,9 @@ def get_horizontal_distance(depth_raw_cm):
            |____\ Object
          horizontal
 
-    We know cos(ANGLE) to be 0.5. 
+    We know cos(ANGLE) to be 0.52249856471. 
     """
-    return (0.5*depth_raw_cm)
+    return (0.52249856471*depth_raw_cm)
 
 
 class LiveDetector:
