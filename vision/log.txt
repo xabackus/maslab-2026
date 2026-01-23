@@ -1,0 +1,22 @@
+Tuned Constants 
+
+# Camera
+FRAME_WIDTH = 640
+FRAME_HEIGHT = 480
+FRAME_RATE = 30
+
+# Depth limits (meters) 
+MIN_DEPTH_M = 0.2
+MAX_DEPTH_M = 3.0
+
+# Blue boundary HSV 
+BLUE_H_MIN = 90
+BLUE_H_MAX = 120
+BLUE_S_MIN = 100
+BLUE_S_MAX = 255
+BLUE_V_MIN = 100
+BLUE_V_MAX = 255
+
+# Blue boundary shape
+BLUE_MIN_AREA = 300
+BLUE_MIN_ELONGATION = 3.0
