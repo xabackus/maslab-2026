@@ -94,7 +94,7 @@ CLAW_OPEN_POSITION = _log.get('CLAW_OPEN_POSITION', -90)
 CLAW_CLOSE_POSITION = _log.get('CLAW_CLOSE_POSITION', 90)
 CLAW_REACH_INCHES = _log.get('CLAW_REACH_INCHES', 12)
 
-# Detection thresholds for "ready to measure"
+# Detection thresholds 
 MIN_CONFIDENCE = _log.get('MIN_CONFIDENCE', 0.50)
 BBOX_MARGIN = _log.get('BBOX_MARGIN', 10)
 MIN_CAN_HEIGHT_PX = _log.get('MIN_CAN_HEIGHT_PX', 50)
