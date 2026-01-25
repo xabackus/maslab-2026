@@ -81,8 +81,32 @@ class Motor:
             time.sleep(0.01)
 
         self._stop()
-        time.sleep(0.2)
-        cum += self._rotation(last_h, self._heading())
+        time.sleep(0.3)
+        cur = self._heading()
+        cum += self._rotation(last_h, cur)
+        last_h = cur
+
+        # Fine correction phase 
+        CORR_SPEED, TOL, MAX_ATT = 8, 2.0, 3
+        for _ in range(MAX_ATT):
+            cur = self._heading()
+            cum += self._rotation(last_h, cur)
+            last_h = cur
+            err = target - abs(cum)
+            if abs(err) <= TOL: break
+            corr_cw = cw if err > 0 else not cw
+            if corr_cw:
+                self._raven.set_motor_speed_factor(self._L, CORR_SPEED, reverse=True)
+                self._raven.set_motor_speed_factor(self._R, CORR_SPEED, reverse=True)
+            else:
+                self._raven.set_motor_speed_factor(self._L, CORR_SPEED, reverse=False)
+                self._raven.set_motor_speed_factor(self._R, CORR_SPEED, reverse=False)
+            time.sleep(0.05)
+            self._stop()
+            time.sleep(0.2)
+
+        cur = self._heading()
+        cum += self._rotation(last_h, cur)
         return cum if not cw else -abs(cum)
 
     def move(self, inches):
