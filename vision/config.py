@@ -78,3 +78,28 @@ HSV_BLUE = {
 
 # Model path 
 MODEL_PATH = Path(__file__).parent / 'best.pt'
+
+
+# Motor configuration
+WHEEL_DIAMETER_INCHES = _log.get('WHEEL_DIAMETER_INCHES', 3.875)
+ENCODER_COUNTS_PER_REV = _log.get('ENCODER_COUNTS_PER_REV', 3200)
+TURN_MAX_SPEED = _log.get('TURN_MAX_SPEED', 40)
+TURN_MIN_SPEED = _log.get('TURN_MIN_SPEED', 10)
+MOVE_MAX_SPEED = _log.get('MOVE_MAX_SPEED', 40)
+MOVE_MIN_SPEED = _log.get('MOVE_MIN_SPEED', 15)
+HEADING_KP = _log.get('HEADING_KP', 0.02)
+
+# Claw configuration
+CLAW_OPEN_POSITION = _log.get('CLAW_OPEN_POSITION', -90)
+CLAW_CLOSE_POSITION = _log.get('CLAW_CLOSE_POSITION', 90)
+CLAW_REACH_INCHES = _log.get('CLAW_REACH_INCHES', 12)
+
+# Detection thresholds for "ready to measure"
+MIN_CONFIDENCE = _log.get('MIN_CONFIDENCE', 0.50)
+BBOX_MARGIN = _log.get('BBOX_MARGIN', 10)
+MIN_CAN_HEIGHT_PX = _log.get('MIN_CAN_HEIGHT_PX', 50)
+MAX_CAN_HEIGHT_PX = _log.get('MAX_CAN_HEIGHT_PX', 300)
+CENTER_TOLERANCE_PX = _log.get('CENTER_TOLERANCE_PX', 100)
+
+# Blue boundary safety
+BLUE_SAFETY_DISTANCE_M = _log.get('BLUE_SAFETY_DISTANCE_M', 0.3)
