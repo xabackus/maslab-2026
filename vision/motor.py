@@ -1,0 +1,116 @@
+"""Motor control"""
+
+import time
+import math
+import board
+import busio
+from raven import Raven
+from adafruit_bno08x.i2c import BNO08X_I2C
+from adafruit_bno08x import BNO_REPORT_ROTATION_VECTOR
+from config import (WHEEL_DIAMETER_INCHES, ENCODER_COUNTS_PER_REV,
+                    TURN_MAX_SPEED, TURN_MIN_SPEED, MOVE_MAX_SPEED, MOVE_MIN_SPEED, HEADING_KP)
+
+COUNTS_PER_INCH = ENCODER_COUNTS_PER_REV / (math.pi * WHEEL_DIAMETER_INCHES)
+
+class Motor:
+    def __init__(self):
+        self._raven = None
+        self._imu = None
+        self._L = Raven.MotorChannel.CH2
+        self._R = Raven.MotorChannel.CH1
+
+    def _init(self):
+        if self._raven: return
+        i2c = busio.I2C(board.SCL, board.SDA, frequency=800000)
+        self._imu = BNO08X_I2C(i2c)
+        self._imu.enable_feature(BNO_REPORT_ROTATION_VECTOR)
+        time.sleep(0.1)
+        self._raven = Raven()
+        for m in [self._L, self._R]:
+            self._raven.set_motor_mode(m, Raven.MotorMode.DIRECT)
+            self._raven.set_motor_torque_factor(m, 100)
+            self._raven.set_motor_speed_factor(m, 0)
+
+    def _stop(self):
+        self._raven.set_motor_speed_factor(self._L, 0)
+        self._raven.set_motor_speed_factor(self._R, 0)
+
+    def _heading(self):
+        qi, qj, qk, qr = self._imu.quaternion
+        n = math.sqrt(qr**2 + qi**2 + qj**2 + qk**2)
+        qw, qx, qy, qz = qr/n, qi/n, qj/n, qk/n
+        yaw = math.atan2(2*(qw*qz + qx*qy), 1 - 2*(qy**2 + qz**2)) * 180/math.pi
+        return (360 - yaw) if yaw > 0 else abs(yaw)
+
+    def _rotation(self, start, cur):
+        d = cur - start
+        while d > 180: d -= 360
+        while d < -180: d += 360
+        return -d
+
+    def stop(self):
+        self._init()
+        self._stop()
+
+    def turn(self, deg):
+        """Turn by degrees. Positive=CCW, negative=CW. Returns actual."""
+        if deg == 0: return 0.0
+        self._init()
+        self._raven.set_motor_encoder(self._L, 0)
+        self._raven.set_motor_encoder(self._R, 0)
+        cw = deg < 0
+        target = abs(deg)
+        last_h = self._heading()
+        cum = 0.0
+
+        while abs(cum) < target - 3:
+            cur = self._heading()
+            cum += self._rotation(last_h, cur)
+            last_h = cur
+            err = target - abs(cum)
+            spd = max(TURN_MIN_SPEED, min(TURN_MAX_SPEED, err))
+            lc, rc = abs(self._raven.get_motor_encoder(self._L)), abs(self._raven.get_motor_encoder(self._R))
+            cor = max(-5, min(5, (lc - rc) * 0.01))
+            ls, rs = max(0, min(100, spd - cor)), max(0, min(100, spd + cor))
+            if cw:
+                self._raven.set_motor_speed_factor(self._L, ls, reverse=True)
+                self._raven.set_motor_speed_factor(self._R, rs, reverse=True)
+            else:
+                self._raven.set_motor_speed_factor(self._L, ls, reverse=False)
+                self._raven.set_motor_speed_factor(self._R, rs, reverse=False)
+            time.sleep(0.01)
+
+        self._stop()
+        time.sleep(0.2)
+        cum += self._rotation(last_h, self._heading())
+        return cum if not cw else -abs(cum)
+
+    def move(self, inches):
+        """Move by inches. Positive=forward, negative=backward. Returns actual."""
+        if inches == 0: return 0.0
+        self._init()
+        fwd = inches > 0
+        target = abs(inches) * COUNTS_PER_INCH
+        self._raven.set_motor_encoder(self._L, 0)
+        self._raven.set_motor_encoder(self._R, 0)
+
+        while True:
+            lc, rc = abs(self._raven.get_motor_encoder(self._L)), abs(self._raven.get_motor_encoder(self._R))
+            avg = (lc + rc) / 2
+            if avg >= target: break
+            err = (target - avg) / COUNTS_PER_INCH
+            spd = max(MOVE_MIN_SPEED, min(MOVE_MAX_SPEED, err * 0.8))
+            cor = (rc - lc) * HEADING_KP
+            ls, rs = max(0, min(100, spd + cor)), max(0, min(100, spd - cor))
+            if fwd:
+                self._raven.set_motor_speed_factor(self._L, ls, reverse=True)
+                self._raven.set_motor_speed_factor(self._R, rs, reverse=False)
+            else:
+                self._raven.set_motor_speed_factor(self._L, ls, reverse=False)
+                self._raven.set_motor_speed_factor(self._R, rs, reverse=True)
+            time.sleep(0.01)
+
+        self._stop()
+        lc, rc = abs(self._raven.get_motor_encoder(self._L)), abs(self._raven.get_motor_encoder(self._R))
+        actual = ((lc + rc) / 2) / COUNTS_PER_INCH
+        return actual if fwd else -actual
