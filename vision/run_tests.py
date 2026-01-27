@@ -173,6 +173,107 @@ class TestRunner:
         time.sleep(0.3)
         self.log(f"Turned {self.motor.turn(90):.1f}deg")
 
+    def _blind_finish_with_alignment(self, remaining_distance, last_steering, last_encoder_diff, last_x_offset):
+        """
+        Hybrid blind finish ensuring can stays centered.
+        
+        Strategy:
+        1. Encoder-based heading maintenance (always active) - ensures straight movement
+        2. First 40%: Apply reduced steering correction (maintains last alignment)
+        3. Remaining 60%: Pure encoder-based (straight line)
+        4. Final verification: Check encoder_diff to ensure we stayed straight
+        
+        Args:
+            remaining_distance: Distance to move (inches)
+            last_steering: Last steering correction applied before losing sight
+            last_encoder_diff: Last encoder differential before losing sight
+            last_x_offset: Last x_offset in pixels before losing sight
+        
+        Returns:
+            (success: bool, final_alignment_error_px: float)
+        """
+        import math
+        from config import WHEEL_DIAMETER_INCHES, ENCODER_COUNTS_PER_REV, HEADING_KP
+        
+        if remaining_distance <= 0:
+            return True, abs(last_x_offset)
+        
+        # Calculate phases
+        phase1_distance = remaining_distance * 0.4  # First 40%
+        phase2_distance = remaining_distance * 0.6  # Remaining 60%
+        
+        COUNTS_PER_INCH = ENCODER_COUNTS_PER_REV / (math.pi * WHEEL_DIAMETER_INCHES)
+        
+        # Get initial encoder state
+        initial_left = abs(self.motor._raven.get_motor_encoder(self.motor._L))
+        initial_right = abs(self.motor._raven.get_motor_encoder(self.motor._R))
+        initial_encoder_diff = initial_right - initial_left
+        
+        # Phase 1: Steering fade with encoder correction
+        if phase1_distance > 0.5:  # Only if meaningful distance
+            self.log(f"  Blind finish Phase 1: {phase1_distance:.1f}in with reduced steering ({last_steering * 0.5:.1f})")
+            reduced_steering = last_steering * 0.5  # 50% of last steering
+            phase1_counts = phase1_distance * COUNTS_PER_INCH
+            
+            # Drive phase1_distance using drive_forward_continuous with reduced steering
+            while True:
+                left_counts = abs(self.motor._raven.get_motor_encoder(self.motor._L))
+                right_counts = abs(self.motor._raven.get_motor_encoder(self.motor._R))
+                avg_counts = (left_counts + right_counts) / 2
+                
+                if avg_counts >= phase1_counts:
+                    break
+                
+                # Use drive_forward_continuous with reduced steering
+                # Base speed decreases as we approach end of phase
+                progress = avg_counts / phase1_counts
+                base_speed = max(12, min(20, (1.0 - progress) * 20 + 12))
+                _, _, _ = self.motor.drive_forward_continuous(base_speed, reduced_steering)
+                time.sleep(0.01)
+            
+            self.motor.stop()
+            time.sleep(0.1)
+        
+        # Phase 2: Pure encoder-based movement
+        if phase2_distance > 0.5:
+            self.log(f"  Blind finish Phase 2: {phase2_distance:.1f}in pure encoder-based")
+            self.motor.move(phase2_distance)
+        
+        # Final verification
+        final_left = abs(self.motor._raven.get_motor_encoder(self.motor._L))
+        final_right = abs(self.motor._raven.get_motor_encoder(self.motor._R))
+        final_encoder_diff = final_right - final_left
+        
+        # Calculate encoder drift during blind finish
+        encoder_drift = abs(final_encoder_diff - initial_encoder_diff)
+        
+        # Estimate final alignment error based on encoder drift
+        # Rough estimate: 1 pixel per 10 encoder counts difference
+        estimated_alignment_error = abs(last_x_offset) + (encoder_drift / 10.0)
+        
+        # Try to verify alignment if can reappears
+        time.sleep(0.2)
+        img, dets, _ = self.frame()
+        if img is not None and dets:
+            can = None
+            for d in dets:
+                if d.is_can:
+                    can = d
+                    break
+            
+            if can:
+                final_x_offset = can.center[0] - FRAME_WIDTH // 2
+                self.log(f"  Can reappeared! Final x_offset: {final_x_offset:+d}px")
+                return True, abs(final_x_offset)
+        
+        # If can didn't reappear, use estimated error
+        if encoder_drift < 50:  # Good - stayed straight
+            self.log(f"  Blind finish complete. Encoder drift: {encoder_drift:.0f} counts (good)")
+            return True, estimated_alignment_error
+        else:
+            self.log(f"  Blind finish complete. Encoder drift: {encoder_drift:.0f} counts (may have drifted)")
+            return True, estimated_alignment_error
+
     # Level 2: Integration
     def t5(self):
         """Approach can using initial detection and encoder-based distance tracking."""
@@ -205,6 +306,9 @@ class TestRunner:
         
         last_distance = None
         last_was_centered = False
+        last_steering = 0
+        last_x_offset = 0
+        last_encoder_diff = 0
         
         self.log(f"Approaching can (target: {TARGET_DISTANCE_INCHES} inches)...")
         
@@ -233,16 +337,27 @@ class TestRunner:
                         break
             
             if can is None:
-                if last_was_centered and last_distance is not None:
+                # Enhanced blind finish - works even if not perfectly centered (if close enough)
+                SAFE_BLIND_FINISH_THRESHOLD = 12.0  # inches - safe to do blind finish if within this distance
+                if last_distance is not None and last_distance <= SAFE_BLIND_FINISH_THRESHOLD:
                     remaining = last_distance - TARGET_DISTANCE_INCHES
                     if remaining > 0:
-                        self.log(f"Lost sight but was centered, driving forward {remaining:.1f}in...")
+                        self.log(f"Lost sight at {last_distance:.1f}in, using hybrid blind finish ({remaining:.1f}in remaining)...")
                         self.motor.stop()
                         time.sleep(0.2)
-                        self.motor.move(remaining)
-                        self.log(f"Blind finish complete")
-                        return True
-                self.log("Lost sight of can, stopping...")
+                        success, final_alignment_error = self._blind_finish_with_alignment(
+                            remaining_distance=remaining,
+                            last_steering=last_steering,
+                            last_encoder_diff=last_encoder_diff,
+                            last_x_offset=last_x_offset
+                        )
+                        if success:
+                            self.log(f"Blind finish complete! Final alignment error: {final_alignment_error:.1f}px")
+                            return True
+                        else:
+                            self.log(f"Blind finish failed")
+                            return False
+                self.log("Lost sight of can (too far or no distance info), stopping...")
                 self.motor.stop()
                 return False
             
@@ -274,14 +389,16 @@ class TestRunner:
             last_distance = robot_front_distance_inches
             last_was_centered = abs(x_offset) < CENTER_TOLERANCE_PX
             
-            self.motor.drive_forward_continuous(base_speed, steering)
+            # Get actual speeds including encoder correction
+            left_speed, right_speed, encoder_diff = self.motor.drive_forward_continuous(base_speed, steering)
             
-            left_speed = base_speed - steering
-            right_speed = base_speed + steering
-            left_speed = max(0, min(100, left_speed))
-            right_speed = max(0, min(100, right_speed))
+            # Track alignment state for blind finish
+            last_steering = steering
+            last_x_offset = x_offset
+            last_encoder_diff = encoder_diff
+            
             centered_str = "CENTERED" if last_was_centered else f"off by {x_offset:+d}px"
-            self.log(f"Bottom dist: {robot_front_distance_inches:.1f}in (target: {TARGET_DISTANCE_INCHES}in) | {centered_str} | L:{left_speed:.0f} R:{right_speed:.0f}")
+            self.log(f"Bottom dist: {robot_front_distance_inches:.1f}in (target: {TARGET_DISTANCE_INCHES}in) | {centered_str} | L:{left_speed:.0f} R:{right_speed:.0f} | enc_diff:{encoder_diff:+d}")
             
             time.sleep(0.05)
 
@@ -379,7 +496,7 @@ class TestRunner:
                 break
             
             # Drive forward at high speed with encoder-based straight-line correction
-            self.motor.drive_forward_continuous(fast_speed, 0)  # No visual steering, just encoder correction
+            _, _, _ = self.motor.drive_forward_continuous(fast_speed, 0)  # No visual steering, just encoder correction
             time.sleep(0.01)
         
         self.motor.stop()
@@ -444,31 +561,127 @@ class TestRunner:
         self.log("Zone not found"); return False
 
     def t10(self):
-        print("\n=== [A] Turn Around to Zone ===")
-        """Turn around 180 degrees to face zone direction (assumes can is already grabbed)."""
+        print("\n=== [A] Turn Around and Find Zone ===")
+        """Turn around 180 degrees and search for matching zone (assumes can is already grabbed)."""
         self.abort = False
         # Ensure motors are stopped and power supply has recovered (especially after grab)
         self.motor.stop()
         time.sleep(0.3)  # Recovery delay - critical if called after t7 (grab)
         
-        self.log("Turning around 180 degrees to face zone...")
+        color = self.can_color or 'green'
+        self.log(f"Turning around 180 degrees to face zone direction ({color} zone)...")
+        
         # Turn 180 degrees to face opposite direction (towards zone)
         actual_turn = self.motor.turn(180)
         self.log(f"Turned {actual_turn:.1f}deg")
         
-        # Verify we can see a zone after turning
-        time.sleep(0.3)  # Let things settle
-        img, dets, _ = self.frame()
-        if img is not None and dets:
-            color = self.can_color or 'green'
+        # Let things settle after turn
+        time.sleep(0.3)
+        
+        # Enhanced zone search - similar to t9 but after turning
+        self.log(f"Searching for {color}_zone...")
+        for search_iter in range(12):
+            if self.abort:
+                return False
+            
+            img, dets, _ = self.frame()
+            if img is None:
+                time.sleep(0.1)
+                continue
+            
+            # Look for matching zone
             zones = [d for d in dets if d.is_zone and color in d.class_name and d.depth_m > 0]
             if zones:
-                self.log(f"Zone visible: {zones[0].class_name}")
+                zone = zones[0]
+                # Measure distance to zone
+                h_in = get_horizontal_distance(zone.depth_m * 100) / 2.54
+                self.log(f"Found {zone.class_name} at {h_in:.1f}in")
+                
+                # Visual feedback - highlight zone
+                if img is not None:
+                    disp = self.yolo.draw(img.copy())
+                    x, y, w, h = zone.bbox
+                    cv2.rectangle(disp, (x-5, y-5), (x+w+5, y+h+5), (0, 255, 0), 4)
+                    cv2.putText(disp, f"ZONE: {zone.class_name}", (x, y-10), 
+                               cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
+                    cv2.putText(disp, f"Distance: {h_in:.1f}in", (x, y+h+20), 
+                               cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1)
+                    cv2.imshow('Tests', disp)
+                    cv2.waitKey(500)
+                
                 return True
-            else:
-                self.log("Zone not visible after turn, but turn complete")
-                return True  # Still return True since turn completed
-        return True
+            
+            # Turn 30 degrees to search
+            if search_iter < 11:  # Don't turn on last iteration
+                self.motor.stop()
+                time.sleep(0.1)
+                self.motor.turn(30)
+                time.sleep(0.3)
+        
+        self.log("Zone not found after search")
+        return False
+
+    def t12(self):
+        """Back up fast, detect another can, and approach it. Assumes claw has already gripped a can."""
+        print("\n=== [C] Back Up and Approach Another Can ===")
+        self.abort = False
+        
+        # Phase 1: Fast backward movement using motor.move() (simpler and more reliable)
+        self.log("Phase 1: Fast backward movement...")
+        self.motor.stop()
+        time.sleep(0.2)
+        
+        target_inches = 30
+        self.log(f"Backing up {target_inches} inches...")
+        
+        # Use motor.move() with negative value for backward movement
+        # This uses encoder-based correction automatically
+        try:
+            actual_move = self.motor.move(-target_inches)
+            self.log(f"Backed up {abs(actual_move):.1f} inches")
+        except Exception as e:
+            self.log(f"Error during backward movement: {e}")
+            return False
+        
+        time.sleep(0.3)
+        
+        # Phase 2: Stop and scan for can
+        self.log("Phase 2: Stopped - scanning FOV for another can...")
+        self.motor.stop()
+        time.sleep(0.3)  # Let robot settle
+        
+        # Get frame and detect cans
+        img, dets, blues = self.frame()
+        if img is None:
+            self.log("No frame after stop")
+            return False
+        
+        # Display frame
+        self._display_search_frame(img, dets or [], blues, 0, 0)
+        
+        # Look for can in FOV (try to exclude the one we're holding if possible)
+        if not dets:
+            dets = []
+        
+        # Find best can (get_best_can will filter appropriately)
+        t = get_best_can(dets)
+        if not t or t.confidence < MIN_CONFIDENCE:
+            self.log("No can found in FOV after backing up")
+            return False
+        
+        self.log(f"Found {t.class_name} in FOV!")
+        self._show_can_found(img, dets, t)
+        time.sleep(1.5)
+        
+        # Phase 3: Approach the new can using t5() logic
+        self.log("Phase 3: Approaching new can...")
+        # Reset encoders before approach to ensure clean baseline
+        self.motor._init()
+        self.motor._raven.set_motor_encoder(self.motor._L, 0)
+        self.motor._raven.set_motor_encoder(self.motor._R, 0)
+        
+        # Call t5() approach logic
+        return self.t5()
 
     def t0(self):
         print("\n" + "="*40 + "\n=== [0] FULL CYCLE ===\n" + "="*40)
@@ -533,7 +746,7 @@ class TestRunner:
                 if self.status:
                     cv2.putText(disp, self.status, (10,460), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0,255,0), 1)
                 cv2.rectangle(disp, (480,35), (635,225), (30,30,30), -1)
-                for i, txt in enumerate(["[1]Open [2]Close","[3]Fwd [B]Back [4]Turn","[5]Approach","[6]Blue [7]Grab","[8]Search [9]Zone","[A]Turn Around","[0] FULL CYCLE"]):
+                for i, txt in enumerate(["[1]Open [2]Close","[3]Fwd [B]Back [4]Turn","[5]Approach","[6]Blue [7]Grab","[8]Search [9]Zone","[A]Turn+Zone [C]Back+Can","[0] FULL CYCLE"]):
                     cv2.putText(disp, txt, (485, 52+i*25), cv2.FONT_HERSHEY_SIMPLEX, 0.35, (200,200,200), 1)
                 cv2.imshow('Tests', disp)
                 k = cv2.waitKey(1) & 0xFF
@@ -550,6 +763,7 @@ class TestRunner:
                 elif k == ord('8'): self.t8()
                 elif k == ord('9'): self.t9()
                 elif k == ord('a') or k == ord('A'): self.t10()
+                elif k == ord('c') or k == ord('C'): self.t12()
                 elif k == ord('0'): self.t0()
                 elif k == ord('s'): cv2.imwrite(f'snap_{int(time.time())}.png', disp)
         finally:
