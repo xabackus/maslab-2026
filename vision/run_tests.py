@@ -317,13 +317,21 @@ class TestRunner:
         offset_inches = 1.3
         # CENTER_TOLERANCE_PX is imported from config (line 6)
         
+        # Stopping conditions
+        DISTANCE_TOLERANCE_INCHES = 0.5  # Stop when within ±0.5 inches of target
+        MIN_ERROR_TO_MOVE = 0.3  # Don't move if error < 0.3 inches (prevents overshoot)
+        
         last_distance = None
         last_was_centered = False
         last_steering = 0
         last_x_offset = 0
         last_encoder_diff = 0
         
-        self.log(f"Approaching can (target: {TARGET_DISTANCE_INCHES} inches)...")
+        # Track distance history to detect oscillation
+        distance_history = []
+        max_history = 5
+        
+        self.log(f"Approaching can (target: {TARGET_DISTANCE_INCHES} inches, tolerance: ±{DISTANCE_TOLERANCE_INCHES}in)...")
         
         while True:
             if self.abort:
@@ -387,20 +395,88 @@ class TestRunner:
             robot_front_distance_inches = horiz_in - offset_inches
             
             error = robot_front_distance_inches - TARGET_DISTANCE_INCHES
+            abs_error = abs(error)
             
-            if error <= 0:
-                self.motor.stop()
-                self.log(f"Done! Bottom pixel distance: {robot_front_distance_inches:.1f}in")
-                return True
-            
-            base_speed = max(MIN_DRIVE_SPEED, min(DRIVE_SPEED, error * 2))
+            # Track distance history for oscillation detection
+            distance_history.append(robot_front_distance_inches)
+            if len(distance_history) > max_history:
+                distance_history.pop(0)
             
             x_offset = can.center[0] - FRAME_WIDTH // 2
+            last_was_centered = abs(x_offset) < CENTER_TOLERANCE_PX
+            
+            # Stopping conditions (multiple checks to prevent overshoot):
+            # 1. Within tolerance (±0.5 inches)
+            # 2. OR close AND centered (within 0.7 inches AND centered)
+            # 3. OR error is negative (past target)
+            should_stop = False
+            stop_reason = ""
+            
+            if abs_error <= DISTANCE_TOLERANCE_INCHES:
+                should_stop = True
+                stop_reason = f"within tolerance (±{DISTANCE_TOLERANCE_INCHES}in)"
+            elif abs_error <= 0.7 and last_was_centered:
+                # Close enough and centered - stop to prevent overshoot
+                should_stop = True
+                stop_reason = f"close ({abs_error:.1f}in) and centered"
+            elif error <= 0:
+                # Past target
+                should_stop = True
+                stop_reason = "past target"
+            
+            if should_stop:
+                self.motor.stop()
+                time.sleep(0.1)  # Brief pause to ensure motors stopped
+                self.log(f"Done! Distance: {robot_front_distance_inches:.1f}in (target: {TARGET_DISTANCE_INCHES}in) - {stop_reason}")
+                return True
+            
+            # Don't move if error is too small (prevents overshoot from noise)
+            if abs_error < MIN_ERROR_TO_MOVE:
+                self.motor.stop()
+                self.log(f"Error too small ({abs_error:.2f}in < {MIN_ERROR_TO_MOVE}in) - stopping to prevent overshoot")
+                time.sleep(0.1)
+                # Check one more time after brief pause
+                img, dets, _ = self.frame()
+                if img and dets:
+                    can_check = None
+                    if original_can_color:
+                        for d in dets:
+                            if d.is_can and d.class_name == original_can_color:
+                                can_check = d
+                                break
+                    if can_check is None:
+                        for d in dets:
+                            if d.is_can:
+                                can_check = d
+                                break
+                    
+                    if can_check:
+                        bottom_px, bottom_py = get_bottom_midpoint_pixel(can_check)
+                        depth_m_check = self.cam.get_depth(bottom_px, bottom_py)
+                        if depth_m_check > 0:
+                            horiz_cm_check = get_horizontal_distance(depth_m_check * 100)
+                            horiz_in_check = horiz_cm_check / 2.54
+                            robot_front_distance_check = horiz_in_check - offset_inches
+                            error_check = robot_front_distance_check - TARGET_DISTANCE_INCHES
+                            
+                            if abs(error_check) <= DISTANCE_TOLERANCE_INCHES or error_check <= 0:
+                                self.log(f"Final check: Distance: {robot_front_distance_check:.1f}in - stopping")
+                                return True
+                
+                # If still need to move, continue
+                self.log(f"Resuming - error: {abs_error:.2f}in")
+            
+            # Calculate speed - reduce speed when very close to prevent overshoot
+            if abs_error < 1.0:
+                # Very close - use slower speed
+                base_speed = max(8, min(DRIVE_SPEED, error * 1.5))  # Slower multiplier when close
+            else:
+                base_speed = max(MIN_DRIVE_SPEED, min(DRIVE_SPEED, error * 2))
+            
             steering = -x_offset * STEERING_KP
             steering = max(-MAX_STEERING, min(MAX_STEERING, steering))
             
             last_distance = robot_front_distance_inches
-            last_was_centered = abs(x_offset) < CENTER_TOLERANCE_PX
             
             # Get actual speeds including encoder correction
             left_speed, right_speed, encoder_diff = self.motor.drive_forward_continuous(base_speed, steering)
