@@ -1,4 +1,4 @@
-"""Test Runner. Keys: 1-9,0 for tests, q=quit, ESC=abort, s=save"""
+"""Test Runner. Keys: 1-9,0 for tests, b=backward, q=quit, ESC=abort, s=save"""
 import cv2
 import time
 from config import (FRAME_WIDTH, FRAME_HEIGHT, MIN_CONFIDENCE,
@@ -25,9 +25,14 @@ class TestRunner:
         self.can_color = None
 
     def frame(self):
+        """Get current frame with detections. Returns (img, yolo_dets, hsv_dets)."""
         img, _ = self.cam.get_frames()
-        if img is None: return None, [], []
-        return img, self.yolo.detect(img, self.cam.get_depth_at_box), self.hsv.detect(img, self.cam.get_depth)
+        if img is None: 
+            return None, [], []
+        # Process detections
+        yolo_dets = self.yolo.detect(img, self.cam.get_depth_at_box)
+        hsv_dets = self.hsv.detect(img, self.cam.get_depth)
+        return img, yolo_dets, hsv_dets
 
     def blue_safe(self, blues):
         if not blues: return True, 999
@@ -38,6 +43,7 @@ class TestRunner:
         print(f"  {msg}")
         self.status = msg
 
+    # Level 1: Unit
     def t1(self):
         print("\n=== [1] Claw Open ===")
         self.claw.open(); self.log("Opened")
@@ -50,14 +56,23 @@ class TestRunner:
         print("\n=== [3] Motor Fwd 6in ===")
         self.log(f"Moved {self.motor.move(6):.1f}in")
 
+    def t3b(self):
+        print("\n=== [B] Motor Backward 6in ===")
+        self.log(f"Moved {self.motor.move(-6):.1f}in")
+
     def t4(self):
         print("\n=== [4] Motor Turn 90 ===")
         self.log(f"Turned {self.motor.turn(90):.1f}deg")
 
+    # Level 2: Integration
     def t5(self):
         print("\n=== [5] Approach Can ===")
         self.abort = False
-        _, dets, blues = self.frame()
+        # Get fresh frame
+        print("Getting initial frame...")
+        img, dets, blues = self.frame()
+        if img is None:
+            self.log("No frame"); return False
         t = get_best_can(dets)
         if not t: self.log("No can"); return False
         if blue_blocks_path(blues, t): self.log("Blue blocks path"); return False
@@ -66,7 +81,10 @@ class TestRunner:
         self.log(f"Target: {t.class_name} {t.depth_m*100:.0f}cm")
         for _ in range(20):
             if self.abort: return False
-            _, dets, _ = self.frame()
+            img, dets, _ = self.frame()
+            if img is None:
+                time.sleep(0.1)
+                continue
             t = get_best_can(dets)
             if not t: self.log("Lost target"); return False
             ready, reason = is_ready_to_measure(t)
@@ -105,13 +123,33 @@ class TestRunner:
         self.log(f"Grabbed {self.can_color}!")
         return True
 
+    # Level 3: Behavior
     def t8(self):
         print("\n=== [8] Search Mode ===")
         self.abort = False
+        # Ensure we have fresh frames before starting
+        print("Getting initial frame...")
+        img = None
+        for _ in range(5):
+            img, dets, blues = self.frame()
+            if img is not None:
+                print("  Frame received")
+                break
+            time.sleep(0.1)
+        if img is None:
+            self.log("Failed to get camera frames"); return False
+        
         for i in range(10):
             if self.abort: return False
             self.log(f"Search {i+1}/10")
-            _, dets, blues = self.frame()
+            # Get fresh frame for each iteration
+            img, dets, blues = self.frame()
+            if img is None:
+                self.log("No frame"); 
+                time.sleep(0.2)
+                continue
+            if dets is None: 
+                dets = []
             t = get_best_can(dets)
             if t and t.confidence >= MIN_CONFIDENCE:
                 self.log(f"Found {t.class_name}"); return True
@@ -119,11 +157,11 @@ class TestRunner:
             if not safe: self.motor.move(-6); self.motor.turn(90); continue
             self.motor.move(6); time.sleep(0.2)
             self.motor.turn(30); time.sleep(0.2)
-            _, dets, _ = self.frame()
-            if get_best_can(dets): return True
+            img, dets, _ = self.frame()
+            if img is not None and get_best_can(dets): return True
             self.motor.turn(-60); time.sleep(0.2)
-            _, dets, _ = self.frame()
-            if get_best_can(dets): return True
+            img, dets, _ = self.frame()
+            if img is not None and get_best_can(dets): return True
             self.motor.turn(30)
         self.log("Not found"); return False
 
@@ -134,7 +172,10 @@ class TestRunner:
         self.log(f"Looking for {color}_zone")
         for _ in range(12):
             if self.abort: return False
-            _, dets, _ = self.frame()
+            img, dets, _ = self.frame()
+            if img is None:
+                time.sleep(0.1)
+                continue
             zones = [d for d in dets if d.is_zone and color in d.class_name and d.depth_m > 0]
             if zones:
                 self.log(f"Found {zones[0].class_name}"); return True
@@ -161,13 +202,26 @@ class TestRunner:
         self.log("COMPLETE!"); return True
 
     def run(self):
+        print("Initializing camera...")
         self.cam.start()
+        print("Warming up camera (waiting for frames to stabilize)...")
+        # Flush initial frames and wait for stable stream
+        for i in range(10):
+            img, _ = self.cam.get_frames()
+            if img is not None:
+                print(f"  Frame {i+1}/10 received")
+            time.sleep(0.1)
+        print("Camera ready!\n")
+        
         cv2.namedWindow('Tests')
         fps, fc, ft = 0, 0, time.time()
         try:
             while True:
                 img, dets, blues = self.frame()
-                if img is None: continue
+                if img is None: 
+                    print("[WARNING] No frame received, retrying...")
+                    time.sleep(0.1)
+                    continue
                 t = get_best_can(dets)
                 fc += 1
                 if time.time() - ft >= 1: fps, fc, ft = fc, 0, time.time()
@@ -183,7 +237,7 @@ class TestRunner:
                 if self.status:
                     cv2.putText(disp, self.status, (10,460), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0,255,0), 1)
                 cv2.rectangle(disp, (480,35), (635,200), (30,30,30), -1)
-                for i, txt in enumerate(["[1]Open [2]Close","[3]Fwd [4]Turn","[5]Approach","[6]Blue [7]Grab","[8]Search [9]Zone","[0] FULL CYCLE"]):
+                for i, txt in enumerate(["[1]Open [2]Close","[3]Fwd [B]Back [4]Turn","[5]Approach","[6]Blue [7]Grab","[8]Search [9]Zone","[0] FULL CYCLE"]):
                     cv2.putText(disp, txt, (485, 52+i*25), cv2.FONT_HERSHEY_SIMPLEX, 0.35, (200,200,200), 1)
                 cv2.imshow('Tests', disp)
                 k = cv2.waitKey(1) & 0xFF
@@ -192,6 +246,7 @@ class TestRunner:
                 elif k == ord('1'): self.t1()
                 elif k == ord('2'): self.t2()
                 elif k == ord('3'): self.t3()
+                elif k == ord('b') or k == ord('B'): self.t3b()
                 elif k == ord('4'): self.t4()
                 elif k == ord('5'): self.t5()
                 elif k == ord('6'): self.t6()
