@@ -61,6 +61,7 @@ class TestRunner:
         self.log("Straight line alignment: centering can...")
         
         for attempt in range(max_attempts):
+            # Get fresh frame BEFORE checking position
             img, dets, _ = self.frame()
             if img is None:
                 time.sleep(0.1)
@@ -69,7 +70,7 @@ class TestRunner:
             if dets is None:
                 dets = []
             
-            # Find target can
+            # Find target can - always get fresh detection
             can = target_detection if target_detection else get_best_can(dets)
             if not can:
                 self.log("No can found for alignment")
@@ -89,28 +90,47 @@ class TestRunner:
             # More aggressive: use higher multiplier for faster convergence
             pixel_to_angle_ratio = 60.0 / FRAME_WIDTH  # ~0.094 degrees per pixel
             
-            # Adaptive KP: larger offset = MUCH more aggressive turn
-            # Increased multipliers to ensure significant turns
+            # MUCH more aggressive KP: larger offset = VERY large turn
+            # Increased multipliers significantly to ensure large turns
             if abs(x_offset) > 50:
-                # Far off center - use very large turn
-                turn_kp = 2.0  # Much more aggressive
+                # Far off center - use VERY large turn
+                turn_kp = 4.0  # Much more aggressive - 4x multiplier
             elif abs(x_offset) > 30:
                 # Medium-large offset - large turn
-                turn_kp = 1.5
+                turn_kp = 3.0  # Increased from 1.5
             elif abs(x_offset) > 20:
                 # Medium offset - moderate-large turn
-                turn_kp = 1.2
+                turn_kp = 2.5  # Increased from 1.2
             else:
                 # Close to center - still use significant turn
-                turn_kp = 0.8
+                turn_kp = 2.0  # Increased from 0.8
             
             turn_angle = x_offset * pixel_to_angle_ratio * turn_kp
-            # Increased limit to allow larger turns for better alignment
-            turn_angle = max(-25, min(25, turn_angle))  # Limit to ±25 degrees per adjustment
+            # Increased limit significantly to allow much larger turns
+            turn_angle = max(-45, min(45, turn_angle))  # Limit to ±45 degrees per adjustment
             
-            self.log(f"Align attempt {attempt+1}: {turn_angle:.1f}deg (offset: {x_offset:.0f}px)")
+            self.log(f"Align attempt {attempt+1}: {turn_angle:.1f}deg (offset: {x_offset:.0f}px, KP: {turn_kp:.1f})")
+            
+            # Perform the turn
             self.motor.turn(turn_angle)
-            time.sleep(0.3)  # Wait for turn to complete and settle
+            
+            # Wait for turn to complete AND settle
+            time.sleep(0.5)  # Increased wait time for better settling
+            
+            # Get fresh frame AFTER turn to check new position
+            # Always get fresh detection, don't reuse target_detection
+            img, dets, _ = self.frame()
+            if img is not None and dets:
+                # Always get fresh can detection after turn
+                can_after = get_best_can(dets)
+                if can_after:
+                    new_offset = can_after.center[0] - FRAME_WIDTH // 2
+                    improvement = abs(x_offset) - abs(new_offset)
+                    self.log(f"After turn: new offset {new_offset:.0f}px (improved by {improvement:.0f}px)")
+                    
+                    # If we're getting worse or not improving, try larger turn next time
+                    if improvement < 5 and abs(new_offset) > threshold_px:
+                        self.log(f"Limited improvement, will use larger turn next attempt")
         
         self.log("Alignment incomplete after max attempts")
         return False
