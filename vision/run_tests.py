@@ -49,9 +49,10 @@ class TestRunner:
         print("\n=== [1] Claw Open ===")
         # Stop motors before opening claw
         self.motor.stop()
-        time.sleep(0.1)
+        time.sleep(0.2)
         self.claw.open()
-        time.sleep(0.2)  # Recovery delay
+        # Extended recovery delay after ANY servo operation - Raven board needs time
+        time.sleep(0.8)  # Increased recovery delay for voltage/power stabilization
         self.log("Opened")
 
     def t2(self):
@@ -66,9 +67,14 @@ class TestRunner:
 
     def t3(self):
         print("\n=== [3] Motor Fwd 6in ===")
-        # Ensure motors are stopped and power supply has recovered
+        # Ensure motors are stopped and power supply has fully recovered
+        # After ANY servo operation, we need extended recovery time
         self.motor.stop()
-        time.sleep(0.2)  # Recovery delay after any claw operations
+        time.sleep(0.5)  # Extended recovery delay - Raven board needs time after servo ops
+        # Force motor reinitialization to ensure clean state
+        print("  Reinitializing motors after servo operation...")
+        self.motor._raven = None  # Force reinit
+        time.sleep(0.2)
         self.log(f"Moved {self.motor.move(6):.1f}in")
 
     def t3b(self):
@@ -77,11 +83,11 @@ class TestRunner:
         # This is especially critical after claw operations
         print("  Stopping motors...")
         self.motor.stop()
-        time.sleep(0.5)  # Extended recovery delay - power supply needs time to stabilize
-        # Double-check motors are stopped before attempting movement
-        print("  Double-checking motors stopped...")
-        self.motor.stop()
-        time.sleep(0.1)
+        time.sleep(0.8)  # Extended recovery delay - Raven board needs time after servo ops
+        # Force motor reinitialization to ensure clean state
+        print("  Reinitializing motors after servo operation...")
+        self.motor._raven = None  # Force reinit
+        time.sleep(0.3)
         print("  Attempting backward movement...")
         try:
             result = self.motor.move(-6)
@@ -89,9 +95,10 @@ class TestRunner:
         except Exception as e:
             print(f"  ERROR during backward movement: {e}")
             self.log(f"ERROR: {e}")
-            # Try stopping again and wait longer
+            # Try stopping again and wait even longer
             self.motor.stop()
-            time.sleep(0.5)
+            self.motor._raven = None  # Force reinit again
+            time.sleep(1.0)  # Even longer delay
             print("  Retrying after extended delay...")
             result = self.motor.move(-6)
             self.log(f"Moved {result:.1f}in (retry)")
