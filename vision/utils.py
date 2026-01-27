@@ -2,6 +2,7 @@
 import numpy as np
 from config import (FRAME_WIDTH, FRAME_HEIGHT, MIN_CONFIDENCE,
                     BBOX_MARGIN, MIN_CAN_HEIGHT_PX, MAX_CAN_HEIGHT_PX, CENTER_TOLERANCE_PX)
+import time
 
 # Fixed angle cosine for horizontal distance calculation
 HORIZ_COS = 0.52249856471
@@ -122,9 +123,36 @@ def approach_can_iterative(det, camera, motor, frame_func, offset_inches=1.3, ma
     Returns:
         (success: bool, final_distance_inches: float, message: str)
     """
-    import time
-    
     for iteration in range(max_iterations):
+        # Center the can horizontally before measuring distance
+        # This ensures robot is facing the can, making depth measurement accurate
+        offset_px = det.center[0] - FRAME_WIDTH // 2
+        if abs(offset_px) > CENTER_TOLERANCE_PX:
+            # Turn toward can using proportional control (same as t5 approach)
+            turn_angle = max(-15, min(15, -offset_px * 0.1))
+            motor.turn(turn_angle)
+            time.sleep(0.3)  # Let turn complete
+            
+            # Re-detect can after turning
+            img, dets, _ = frame_func()
+            if img is None:
+                return False, 0, f"Iteration {iteration+1}: No frame after turn"
+            
+            # Find the same can
+            new_det = None
+            for d in dets:
+                if d.is_can and d.class_name == det.class_name:
+                    new_det = d
+                    break
+            if new_det is None:
+                for d in dets:
+                    if d.is_can:
+                        new_det = d
+                        break
+            if new_det is None:
+                return False, 0, f"Iteration {iteration+1}: Lost can after turn"
+            det = new_det
+        
         # Use center pixel of bbox - simple and reliable
         x, y, w, h = det.bbox
         px = x + w // 2  # Center x
