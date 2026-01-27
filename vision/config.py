@@ -91,7 +91,7 @@ HEADING_KP = _log.get('HEADING_KP', 0.02)
 
 # Claw configuration
 CLAW_OPEN_POSITION = _log.get('CLAW_OPEN_POSITION', -70)
-CLAW_CLOSE_POSITION = _log.get('CLAW_CLOSE_POSITION', 87)
+CLAW_CLOSE_POSITION = _log.get('CLAW_CLOSE_POSITION', 90)
 CLAW_REACH_INCHES = _log.get('CLAW_REACH_INCHES', 12)
 
 # Detection thresholds 
