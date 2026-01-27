@@ -81,7 +81,7 @@ class TestRunner:
         if t.bbox[3] > MAX_CAN_HEIGHT_PX:
             self.log("Too close, backing up"); self.motor.move(-6)
         
-        # Use iterative approach for more reliable distance measurement
+        # Use continuous visual servoing approach (drives forward while correcting heading)
         success, final_dist, msg = approach_can_iterative(
             t, self.cam, self.motor, self.frame,
             offset_inches=1.3, max_iterations=3, close_threshold_inches=2.0
