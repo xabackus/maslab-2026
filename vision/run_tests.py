@@ -1,6 +1,7 @@
 """Test Runner. Keys: 1-9,0 for tests, b=backward, q=quit, ESC=abort, s=save"""
 import cv2
 import time
+import numpy as np
 from config import (FRAME_WIDTH, FRAME_HEIGHT, MIN_CONFIDENCE,
                     MIN_CAN_HEIGHT_PX, MAX_CAN_HEIGHT_PX, CENTER_TOLERANCE_PX,
                     BLUE_SAFETY_DISTANCE_M, CLAW_REACH_INCHES)
@@ -10,7 +11,8 @@ from hsv import BlueBoundaryDetector
 from motor import Motor
 from claw import Claw
 from utils import (get_horizontal_distance, is_fully_visible, is_ready_to_measure,
-                   get_bottom_midpoint_depth, get_best_can, blue_blocks_path)
+                   get_bottom_midpoint_depth, get_bottom_midpoint_pixel, get_best_can, blue_blocks_path,
+                   approach_can_iterative)
 
 
 class TestRunner:
@@ -79,27 +81,15 @@ class TestRunner:
         if t.bbox[3] > MAX_CAN_HEIGHT_PX:
             self.log("Too close, backing up"); self.motor.move(-6)
         
-        # Calculate straight-line horizontal distance accounting for camera tilt
-        depth_m = get_bottom_midpoint_depth(t, self.cam)
-        if depth_m <= 0:
-            self.log("No depth reading"); return False
-        
-        # Convert to horizontal distance (accounts for camera tilt via HORIZ_COS)
-        # Returns cm, convert to inches (motor.move() requires inches)
-        horiz_cm = get_horizontal_distance(depth_m * 100)
-        horiz_in = horiz_cm / 2.54
-        self.log(f"Target: {t.class_name} at {horiz_cm:.1f}cm ({horiz_in:.1f}in) horizontal distance")
-   
-        if horiz_in > 0:
-            move_dist = horiz_in + 1.25  # Compensate for camera-to-front offset
-            self.log(f"Moving {move_dist:.1f}in to approach can (calculated: {horiz_in:.1f}in + 1in offset)")
-            self.motor.move(move_dist)
-            time.sleep(0.5)
-            self.log("Approach complete")
-            return True
-        else:
-            self.log("Invalid distance")
-            return False
+        # Use iterative approach for more reliable distance measurement
+        success, final_dist, msg = approach_can_iterative(
+            t, self.cam, self.motor, self.frame,
+            offset_inches=1.3, max_iterations=3, close_threshold_inches=2.0
+        )
+        self.log(msg)
+        if success:
+            self.log(f"Approach complete - final distance: {final_dist:.1f}in")
+        return success
 
     def t6(self):
         print("\n=== [6] Blue Avoidance ===")
