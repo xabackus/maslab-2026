@@ -44,7 +44,7 @@ class TestRunner:
         print(f"  {msg}")
         self.status = msg
 
-    def _display_search_frame(self, img, dets, blues, turn_count, total_turned):
+    def _display_search_frame(self, img, dets, blues, check_count, distance_moved):
         """Display frame during search with search status."""
         if img is None:
             return
@@ -55,7 +55,7 @@ class TestRunner:
         
         # Add search status overlay
         cv2.rectangle(disp, (0, 0), (640, 60), (40, 40, 40), -1)
-        cv2.putText(disp, f"SEARCHING - Turn {turn_count} ({total_turned:.0f}deg)", (10, 25), 
+        cv2.putText(disp, f"SEARCHING - Forward check {check_count}", (10, 25), 
                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
         cv2.putText(disp, f"Cans: {len([d for d in (dets or []) if d.is_can])} | Blue: {len(blues)}", (10, 50), 
                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, (200, 200, 200), 1)
@@ -394,11 +394,6 @@ class TestRunner:
         self.motor.stop()
         time.sleep(0.3)
         
-        # Phase 2: Stop and search around environment
-        self.log("Phase 2: Stopping and searching around environment...")
-        self.motor.stop()
-        time.sleep(0.2)
-        
         # Check for cans immediately after fast movement
         img, dets, blues = self.frame()
         if img is not None:
@@ -412,55 +407,14 @@ class TestRunner:
                     self.log("Approaching can...")
                     return self.t5()
         
-        # Search around: turn and look in different directions
-        self.log("Searching around: turning to scan environment...")
-        turn_angle = 90
-        turn_direction = 1
-        search_turns = 0
-        max_search_turns = 8
-        
-        while search_turns < max_search_turns:
-            if self.abort:
-                return False
-            
-            # Perform sharp turn to look around
-            current_turn = turn_angle * turn_direction
-            self.log(f"Search turn {search_turns+1}: {current_turn}deg")
-            self.motor.turn(current_turn)
-            time.sleep(0.5)  # Wait for turn to settle
-            
-            # Check for cans after turn
-            img, dets, blues = self.frame()
-            if img is not None:
-                self._display_search_frame(img, dets or [], blues, search_turns+1, abs(current_turn) * (search_turns+1))
-                
-                if dets:
-                    t = get_best_can(dets)
-                    if t and t.confidence >= MIN_CONFIDENCE:
-                        self.log(f"Found {t.class_name} during search!")
-                        self._show_can_found(img, dets, t)
-                        time.sleep(2.0)
-                        self.log("Approaching can...")
-                        return self.t5()
-            
-            # Alternate direction
-            turn_direction *= -1
-            search_turns += 1
-        
-        # Phase 3: Continue forward while checking frames until can detected
-        self.log("Phase 3: Continuing forward while monitoring frames...")
+        # Phase 2: Continue forward straight while checking frames until can detected
+        self.log("Phase 2: Continuing forward straight while monitoring frames...")
         self.motor.stop()
         time.sleep(0.2)
         
-        # Reset to forward direction
-        if search_turns > 0:
-            # Turn back to roughly forward
-            self.motor.turn(-turn_angle * turn_direction)
-            time.sleep(0.3)
-        
         # Continuous forward movement with frame checking
         forward_distance_per_check = 6  # Move 6 inches at a time
-        max_forward_checks = 20  # Maximum forward movement attempts
+        max_forward_checks = 30  # Maximum forward movement attempts
         check_count = 0
         
         while check_count < max_forward_checks:
@@ -494,8 +448,8 @@ class TestRunner:
                         self.log("Approaching can...")
                         return self.t5()
             
-            # Move forward a short distance
-            self.log(f"Moving forward {forward_distance_per_check}in (check {check_count+1}/{max_forward_checks})...")
+            # Move forward a short distance (straight line)
+            self.log(f"Moving forward {forward_distance_per_check}in straight (check {check_count+1}/{max_forward_checks})...")
             self.motor.move(forward_distance_per_check)
             self.motor.stop()
             time.sleep(0.2)
