@@ -124,14 +124,19 @@ def approach_can_iterative(det, camera, motor, frame_func, offset_inches=1.3, ma
         (success: bool, final_distance_inches: float, message: str)
     """
     for iteration in range(max_iterations):
-        # Center the can horizontally before measuring distance
+        # Always center the can horizontally before measuring distance
         # This ensures robot is facing the can, making depth measurement accurate
-        offset_px = det.center[0] - FRAME_WIDTH // 2
-        if abs(offset_px) > CENTER_TOLERANCE_PX:
+        # Also re-centers after each move to correct for drift/slant
+        max_centering_attempts = 3
+        for centering_attempt in range(max_centering_attempts):
+            offset_px = det.center[0] - FRAME_WIDTH // 2
+            if abs(offset_px) <= CENTER_TOLERANCE_PX:
+                break  # Centered enough
+            
             # Turn toward can using proportional control (same as t5 approach)
             turn_angle = max(-15, min(15, -offset_px * 0.1))
             motor.turn(turn_angle)
-            time.sleep(0.3)  # Let turn complete
+            time.sleep(0.5)  # Let turn complete and settle
             
             # Re-detect can after turning
             img, dets, _ = frame_func()
@@ -150,7 +155,7 @@ def approach_can_iterative(det, camera, motor, frame_func, offset_inches=1.3, ma
                         new_det = d
                         break
             if new_det is None:
-                return False, 0, f"Iteration {iteration+1}: Lost can after turn"
+                return False, 0, f"Iteration {iteration+1}: Lost can during centering"
             det = new_det
         
         # Use center pixel of bbox - simple and reliable
@@ -192,11 +197,12 @@ def approach_can_iterative(det, camera, motor, frame_func, offset_inches=1.3, ma
         move_ratio = 0.7 if iteration == 0 else 0.9
         move_dist = (horiz_in + offset_inches) * move_ratio
         
-        # Move
+        # Move forward
         motor.move(move_dist)
-        time.sleep(0.3)  # Let robot settle
+        time.sleep(0.6)  # Wait longer for robot to fully settle after movement
+        # This helps with slanted approaches - gives time for robot to stabilize
         
-        # Re-detect can for next iteration - just get any can (don't require exact match)
+        # Re-detect can after moving (it may have drifted left/right due to slant)
         img, dets, _ = frame_func()
         if img is None:
             return False, horiz_in, f"Iteration {iteration+1}: No frame after move"
@@ -220,6 +226,7 @@ def approach_can_iterative(det, camera, motor, frame_func, offset_inches=1.3, ma
             return False, horiz_in, f"Iteration {iteration+1}: No can found after move"
         
         det = new_det
+        # Loop will re-center the can before next measurement (corrects for drift/slant)
     
     # Max iterations reached - measure final distance
     x, y, w, h = det.bbox
