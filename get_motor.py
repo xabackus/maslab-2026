@@ -23,13 +23,13 @@ try:
     
     # Run forward at 30% speed
     print("Running forward at 30% speed...")
-    raven_board.set_motor_speed_factor(MOTOR_CH, 30, reverse=False)
-    time.sleep(2) # Run for 2 seconds
+    raven_board.set_motor_speed_factor(MOTOR_CH, 100, reverse=False)
+    time.sleep(30) # Run for 2 seconds
     
-    # Run backward at 30% speed
-    print("Running backward at 30% speed...")
-    raven_board.set_motor_speed_factor(MOTOR_CH, 30, reverse=True)
-    time.sleep(2)
+#     # Run backward at 30% speed
+#     print("Running backward at 30% speed...")
+#     raven_board.set_motor_speed_factor(MOTOR_CH,100, reverse=True)
+#     time.sleep(2)
 
     # Stop
     raven_board.set_motor_speed_factor(MOTOR_CH, 0)
