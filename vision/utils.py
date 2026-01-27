@@ -1,7 +1,8 @@
-"""Shared utility functions for vision"""
+"""Shared utility functions for MASLAB 2026 vision."""
 import numpy as np
 from config import (FRAME_WIDTH, FRAME_HEIGHT, MIN_CONFIDENCE,
                     BBOX_MARGIN, MIN_CAN_HEIGHT_PX, MAX_CAN_HEIGHT_PX, CENTER_TOLERANCE_PX)
+
 
 HORIZ_COS = 0.52249856471
 
@@ -10,11 +11,13 @@ def get_horizontal_distance(depth_raw_cm):
     """Convert raw depth to horizontal distance using fixed camera angle."""
     return HORIZ_COS * depth_raw_cm
 
+
 def is_fully_visible(det, margin=BBOX_MARGIN):
     """Check if detection bbox is fully within frame."""
     x, y, w, h = det.bbox
     return (x >= margin and y >= margin and
             x + w <= FRAME_WIDTH - margin and y + h <= FRAME_HEIGHT - margin)
+
 
 def is_ready_to_measure(det):
     """Check if detection meets all conditions for measurement. Returns (ready, reason)."""
@@ -33,25 +36,23 @@ def is_ready_to_measure(det):
         return False, f"off {det.center[0] - FRAME_WIDTH // 2:+d}px"
     return True, "READY"
 
+
 def get_bottom_midpoint_depth(det, camera):
-    """Get depth at bottom midpoint of bbox (where can touches floor)."""
+    """Get depth at bottom midpoint pixel of bbox (where can touches floor)."""
     x, y, w, h = det.bbox
-    bx, by = x + w // 2, min(y + h - 5, FRAME_HEIGHT - 1)
-    depths = []
-    for dy in range(-2, 3):
-        for dx in range(-2, 3):
-            px = max(0, min(bx + dx, FRAME_WIDTH - 1))
-            py = max(0, min(by + dy, FRAME_HEIGHT - 1))
-            d = camera.get_depth(px, py)
-            if d > 0:
-                depths.append(d)
-    return np.median(depths) if depths else 0
+    # Bottom midpoint: center x, bottom y
+    bx = x + w // 2
+    by = y + h - 1  # Bottom pixel of bbox
+    by = min(by, FRAME_HEIGHT - 1)  # Clamp to frame bounds
+    
+    return camera.get_depth(bx, by)
 
 
 def bbox_overlap(b1, b2):
     """Check if two bboxes overlap."""
     return not (b1[0] + b1[2] < b2[0] or b2[0] + b2[2] < b1[0] or
                 b1[1] + b1[3] < b2[1] or b2[1] + b2[3] < b1[1])
+
 
 def score_can(det, zones):
     """Score a can for targeting. Returns -1 if in zone."""
