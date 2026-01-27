@@ -22,7 +22,7 @@ HEADING_KP = 0.02
 
 # Claw configuration 
 CLAW_OPEN_POSITION = -70
-CLAW_CLOSE_POSITION = 87
+CLAW_CLOSE_POSITION = 90
 CLAW_REACH_INCHES = 8
 
 # Detection thresholds
