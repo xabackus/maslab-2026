@@ -20,16 +20,26 @@ class Motor:
         self._R = Raven.MotorChannel.CH1
 
     def _init(self):
-        if self._raven: return
+        if self._raven: 
+            # Ensure motors are stopped even if already initialized
+            try:
+                self._raven.set_motor_speed_factor(self._L, 0)
+                self._raven.set_motor_speed_factor(self._R, 0)
+            except:
+                pass  # If this fails, we'll reinitialize
+            return
+        print("[MOTOR DEBUG] Initializing Raven and IMU...")
         i2c = busio.I2C(board.SCL, board.SDA, frequency=800000)
         self._imu = BNO08X_I2C(i2c)
         self._imu.enable_feature(BNO_REPORT_ROTATION_VECTOR)
         time.sleep(0.1)
         self._raven = Raven()
+        print("[MOTOR DEBUG] Raven initialized, configuring motors...")
         for m in [self._L, self._R]:
             self._raven.set_motor_mode(m, Raven.MotorMode.DIRECT)
             self._raven.set_motor_torque_factor(m, 100)
             self._raven.set_motor_speed_factor(m, 0)
+        print("[MOTOR DEBUG] Motor initialization complete")
 
     def _stop(self):
         self._raven.set_motor_speed_factor(self._L, 0)
@@ -150,20 +160,62 @@ class Motor:
     def move(self, inches):
         """Move by inches. Positive=forward, negative=backward. Returns actual."""
         if inches == 0: return 0.0
+        print(f"[MOTOR DEBUG] move({inches:.1f}in) - Initializing...")
         self._init()
+        if self._raven is None:
+            raise RuntimeError("Motor initialization failed - Raven is None")
+        print(f"[MOTOR DEBUG] Raven initialized, setting up movement...")
         fwd = inches > 0
         target = abs(inches) * COUNTS_PER_INCH
+        print(f"[MOTOR DEBUG] Target: {target:.0f} counts ({abs(inches):.1f} inches)")
         self._raven.set_motor_encoder(self._L, 0)
         self._raven.set_motor_encoder(self._R, 0)
 
+        # Safety timeout - max 10 seconds for 6 inches (should take ~2-3 seconds normally)
+        max_time = 10.0
+        start_time = time.time()
+        loop_count = 0
+        last_avg = 0
+        stuck_count = 0
+
         while True:
+            loop_count += 1
+            elapsed = time.time() - start_time
+            
+            # Safety timeout check
+            if elapsed > max_time:
+                print(f"[MOTOR DEBUG] TIMEOUT after {elapsed:.1f}s - stopping motors")
+                self._stop()
+                raise RuntimeError(f"Movement timeout after {elapsed:.1f}s - motors may not be responding")
+            
             lc, rc = abs(self._raven.get_motor_encoder(self._L)), abs(self._raven.get_motor_encoder(self._R))
             avg = (lc + rc) / 2
-            if avg >= target: break
+            
+            # Check if motors are stuck (not moving)
+            if abs(avg - last_avg) < 1 and elapsed > 0.5:  # No movement for 0.5s
+                stuck_count += 1
+                if stuck_count > 50:  # Stuck for 0.5s (50 * 0.01s)
+                    print(f"[MOTOR DEBUG] STUCK - encoders not moving (L:{lc}, R:{rc}, avg:{avg:.0f})")
+                    self._stop()
+                    raise RuntimeError(f"Motors stuck - encoders not moving (L:{lc}, R:{rc})")
+            else:
+                stuck_count = 0
+            
+            last_avg = avg
+            
+            if avg >= target: 
+                print(f"[MOTOR DEBUG] Target reached: {avg:.0f} >= {target:.0f} counts")
+                break
+            
             err = (target - avg) / COUNTS_PER_INCH
             spd = max(MOVE_MIN_SPEED, min(MOVE_MAX_SPEED, err * 0.8))
             cor = (rc - lc) * HEADING_KP
             ls, rs = max(0, min(100, spd + cor)), max(0, min(100, spd - cor))
+            
+            # Debug output every 100 loops (~1 second)
+            if loop_count % 100 == 0:
+                print(f"[MOTOR DEBUG] Loop {loop_count}: L:{lc}, R:{rc}, avg:{avg:.0f}/{target:.0f}, speed:{spd:.1f}, elapsed:{elapsed:.1f}s")
+            
             if fwd:
                 self._raven.set_motor_speed_factor(self._L, ls, reverse=True)
                 self._raven.set_motor_speed_factor(self._R, rs, reverse=False)
@@ -175,4 +227,5 @@ class Motor:
         self._stop()
         lc, rc = abs(self._raven.get_motor_encoder(self._L)), abs(self._raven.get_motor_encoder(self._R))
         actual = ((lc + rc) / 2) / COUNTS_PER_INCH
+        print(f"[MOTOR DEBUG] Movement complete: {actual:.1f} inches")
         return actual if fwd else -actual
