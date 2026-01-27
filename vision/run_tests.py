@@ -220,9 +220,8 @@ class TestRunner:
                 continue
             if dets is None: 
                 dets = []
-            t = get_best_can(dets)
-            if t and t.confidence >= MIN_CONFIDENCE:
-                self.log(f"Found {t.class_name}"); return True
+            
+            # Check blue safety first
             safe, _ = self.blue_safe(blues)
             if not safe: 
                 self.motor.stop()
@@ -233,21 +232,44 @@ class TestRunner:
                 time.sleep(0.1)
                 self.motor.turn(90)
                 continue
+            
+            # Search forward - move forward a longer distance to cover more ground
+            # Do this BEFORE checking for cans, so we actually explore
             self.motor.stop()
             time.sleep(0.2)
-            # Search forward - move forward a longer distance to cover more ground
             self.log("Search forward...")
             self.motor.move(18); time.sleep(0.2)
             self.motor.stop()
             time.sleep(0.1)
+            
+            # Check for cans after moving forward
+            img, dets, _ = self.frame()
+            if img is not None:
+                if dets is None:
+                    dets = []
+                t = get_best_can(dets)
+                if t and t.confidence >= MIN_CONFIDENCE:
+                    self.log(f"Found {t.class_name}"); return True
+            
+            # Scan left and right
             self.motor.turn(30); time.sleep(0.2)
             img, dets, _ = self.frame()
-            if img is not None and get_best_can(dets): return True
+            if img is not None:
+                if dets is None:
+                    dets = []
+                t = get_best_can(dets)
+                if t and t.confidence >= MIN_CONFIDENCE:
+                    self.log(f"Found {t.class_name}"); return True
             self.motor.stop()
             time.sleep(0.1)
             self.motor.turn(-60); time.sleep(0.2)
             img, dets, _ = self.frame()
-            if img is not None and get_best_can(dets): return True
+            if img is not None:
+                if dets is None:
+                    dets = []
+                t = get_best_can(dets)
+                if t and t.confidence >= MIN_CONFIDENCE:
+                    self.log(f"Found {t.class_name}"); return True
             self.motor.stop()
             time.sleep(0.1)
             self.motor.turn(30)
