@@ -128,13 +128,27 @@ class TestRunner:
             if dets is None:
                 dets = []
             
-            # Find target can - always get fresh detection
-            can = target_detection if target_detection else get_best_can(dets)
+            # Always get fresh detection - don't reuse stale target_detection after first attempt
+            # Only use target_detection on first attempt to identify which can to track
+            if attempt == 0 and target_detection:
+                # First attempt: use target_detection to identify can, but get fresh position
+                target_color = target_detection.class_name if hasattr(target_detection, 'class_name') else None
+                can = get_best_can(dets)
+                # Prefer same color can if available
+                if target_color and can and can.class_name != target_color:
+                    for d in dets:
+                        if d.is_can and target_color in d.class_name:
+                            can = d
+                            break
+            else:
+                # After first attempt: always get fresh detection
+                can = get_best_can(dets)
+            
             if not can:
                 self.log("No can found for alignment")
                 return False
             
-            # Calculate offset from center
+            # Calculate offset from center using FRESH detection
             x_offset = can.center[0] - FRAME_WIDTH // 2
             
             # Check if aligned (within threshold)
@@ -383,95 +397,63 @@ class TestRunner:
         if img is None:
             self.log("Failed to get camera frames"); return False
         
-        # Phase 1: Fast initial forward movement
-        self.log("Phase 1: Fast initial forward movement...")
+        # Phase 1: Fast initial forward movement (straight line, very fast)
+        self.log("Phase 1: Fast forward movement (straight line)...")
         self.motor.stop()
         time.sleep(0.2)
         
-        # Move forward quickly - longer distance to cover ground fast
-        self.log("Moving forward quickly (24 inches)...")
-        self.motor.move(24)  # Longer initial movement
+        # Move forward quickly - use longer distance for speed
+        self.log("Moving forward quickly (30 inches)...")
+        self.motor.move(30)  # Fast initial movement
         self.motor.stop()
         time.sleep(0.3)
         
-        # Check for cans immediately after fast movement
-        img, dets, blues = self.frame()
-        if img is not None:
-            self._display_search_frame(img, dets or [], blues, 0, 0)
-            if dets:
-                t = get_best_can(dets)
-                if t and t.confidence >= MIN_CONFIDENCE:
-                    self.log(f"Found {t.class_name} after fast movement!")
-                    self._show_can_found(img, dets, t)
-                    time.sleep(2.0)
-                    self.log("Approaching can...")
-                    return self.t5()
-        
-        # Phase 2: Continue forward straight while checking frames until can detected
-        self.log("Phase 2: Continuing forward straight while monitoring frames...")
+        # Phase 2: Stop and check FOV for can
+        self.log("Phase 2: Stopped - scanning FOV for can...")
         self.motor.stop()
-        time.sleep(0.2)
+        time.sleep(0.3)  # Let robot settle
         
-        # Continuous forward movement with frame checking
-        forward_distance_per_check = 6  # Move 6 inches at a time
-        max_forward_checks = 30  # Maximum forward movement attempts
-        check_count = 0
+        # Check FOV for can
+        img, dets, blues = self.frame()
+        if img is None:
+            self.log("No frame after stop"); return False
         
-        while check_count < max_forward_checks:
-            if self.abort:
-                return False
-            
-            # Check blue safety before moving
-            img, dets, blues = self.frame()
-            if img is not None:
-                safe, _ = self.blue_safe(blues)
-                if not safe:
-                    self.log("Blue boundary detected, avoiding...")
-                    self.motor.stop()
-                    time.sleep(0.2)
-                    self.motor.move(-6)
-                    time.sleep(0.2)
-                    self.motor.turn(90)
-                    continue
-                
-                # Display frame during forward movement
-                self._display_search_frame(img, dets or [], blues, check_count, 0)
-                
-                # Check for cans BEFORE moving
-                if dets:
-                    t = get_best_can(dets)
-                    if t and t.confidence >= MIN_CONFIDENCE:
-                        self.log(f"Found {t.class_name} during forward movement!")
-                        self.motor.stop()  # Stop immediately
-                        self._show_can_found(img, dets, t)
-                        time.sleep(2.0)
-                        self.log("Approaching can...")
-                        return self.t5()
-            
-            # Move forward a short distance (straight line)
-            self.log(f"Moving forward {forward_distance_per_check}in straight (check {check_count+1}/{max_forward_checks})...")
-            self.motor.move(forward_distance_per_check)
-            self.motor.stop()
-            time.sleep(0.2)
-            
-            # Check for cans AFTER moving
-            img, dets, blues = self.frame()
-            if img is not None:
-                self._display_search_frame(img, dets or [], blues, check_count+1, 0)
-                
-                if dets:
-                    t = get_best_can(dets)
-                    if t and t.confidence >= MIN_CONFIDENCE:
-                        self.log(f"Found {t.class_name} after forward movement!")
-                        self._show_can_found(img, dets, t)
-                        time.sleep(2.0)
-                        self.log("Approaching can...")
-                        return self.t5()
-            
-            check_count += 1
+        # Display frame
+        self._display_search_frame(img, dets or [], blues, 0, 0)
         
-        self.log("Search complete - no can found")
-        return False
+        # Look for can in FOV
+        if not dets:
+            dets = []
+        
+        t = get_best_can(dets)
+        if not t or t.confidence < MIN_CONFIDENCE:
+            self.log("No can found in FOV after fast movement")
+            return False
+        
+        self.log(f"Found {t.class_name} in FOV!")
+        self._show_can_found(img, dets, t)
+        time.sleep(1.5)
+        
+        # Phase 3: Lock on and center the can perfectly
+        self.log("Phase 3: Locking on and centering can...")
+        # Use aggressive alignment to get can perfectly centered
+        aligned = self.align_straight_line(t, max_attempts=12, threshold_px=5)
+        
+        if not aligned:
+            self.log("Alignment incomplete, but proceeding...")
+        
+        # Get final fresh detection
+        img, dets, _ = self.frame()
+        if img is None or not dets:
+            self.log("Lost can after alignment"); return False
+        
+        t = get_best_can(dets)
+        if not t:
+            self.log("Can disappeared after alignment"); return False
+        
+        # Phase 4: Approach the centered can
+        self.log("Phase 4: Approaching centered can...")
+        return self.t5()
 
     def t9(self):
         print("\n=== [9] Find Zone ===")
