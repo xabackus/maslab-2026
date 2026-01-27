@@ -460,29 +460,13 @@ class TestRunner:
         self._show_can_found(img, dets, t)
         time.sleep(1.5)
         
-        # Phase 3: Lock on and center the can perfectly
-        self.log("Phase 3: Locking on and centering can...")
-        # Reset encoders before alignment to ensure clean baseline for approach
+        # Phase 3: Approach the can directly (t5 handles alignment internally)
+        self.log("Phase 3: Approaching can...")
+        # Reset encoders before approach to ensure clean baseline
         self.motor._init()
         self.motor._raven.set_motor_encoder(self.motor._L, 0)
         self.motor._raven.set_motor_encoder(self.motor._R, 0)
-        # Use aggressive alignment to get can perfectly centered
-        aligned = self.align_straight_line(t, max_attempts=12, threshold_px=5)
-        
-        if not aligned:
-            self.log("Alignment incomplete, but proceeding...")
-        
-        # Get final fresh detection
-        img, dets, _ = self.frame()
-        if img is None or not dets:
-            self.log("Lost can after alignment"); return False
-        
-        t = get_best_can(dets)
-        if not t:
-            self.log("Can disappeared after alignment"); return False
-        
-        # Phase 4: Approach the centered can
-        self.log("Phase 4: Approaching centered can...")
+        # Call approach directly - it will handle alignment and approach
         return self.t5()
 
     def t9(self):
