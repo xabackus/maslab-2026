@@ -1,4 +1,4 @@
-"""Shared utility functions for MASLAB 2026 vision."""
+"""Shared utility functions"""
 import numpy as np
 from config import (FRAME_WIDTH, FRAME_HEIGHT, MIN_CONFIDENCE,
                     BBOX_MARGIN, MIN_CAN_HEIGHT_PX, MAX_CAN_HEIGHT_PX, CENTER_TOLERANCE_PX)
@@ -102,3 +102,98 @@ def blue_blocks_path(blues, target):
     for b in blues:
         if 0 < b.depth_m < target.depth_m: return True
     return False
+
+
+def approach_can_iterative(det, camera, motor, frame_func, offset_inches=1.3, max_iterations=3, close_threshold_inches=2.0):
+    """Iteratively approach a can using distance measurements.
+    
+    Uses iterative approach: measure, move partway, re-measure, move again.
+    This is more reliable than single measurement, especially at far distances.
+    
+    Args:
+        det: Detection object (can)
+        camera: Camera object with get_depth() and optionally get_horizontal_distance()
+        motor: Motor object with move() method
+        frame_func: Function that returns (img, dets, blues) - for re-detection
+        offset_inches: Offset to add to distance (camera-to-front compensation)
+        max_iterations: Maximum number of approach iterations
+        close_threshold_inches: Stop when within this distance (inches)
+    
+    Returns:
+        (success: bool, final_distance_inches: float, message: str)
+    """
+    import time
+    
+    for iteration in range(max_iterations):
+        # Get bottom midpoint pixel
+        bx, by = get_bottom_midpoint_pixel(det)
+        
+        # Measure horizontal distance
+        if hasattr(camera, 'get_horizontal_distance'):
+            # Use LIDAR if available
+            horiz_cm = camera.get_horizontal_distance(bx, by)
+            if horiz_cm <= 0:
+                return False, 0, f"Iteration {iteration+1}: No LIDAR reading"
+        else:
+            # Use depth sensor with sampling
+            depths = []
+            for dy in range(-1, 2):
+                for dx in range(-2, 3):
+                    px = max(0, min(bx + dx, FRAME_WIDTH - 1))
+                    py = max(0, min(by + dy, FRAME_HEIGHT - 1))
+                    d = camera.get_depth(px, py)
+                    if d > 0:
+                        depths.append(d)
+            
+            if not depths:
+                return False, 0, f"Iteration {iteration+1}: No depth reading"
+            
+            depth_m = np.median(depths)
+            horiz_cm = get_horizontal_distance(depth_m * 100)
+        
+        horiz_in = horiz_cm / 2.54
+        
+        # Check if close enough
+        if horiz_in <= close_threshold_inches:
+            return True, horiz_in, f"Close enough ({horiz_in:.1f}in)"
+        
+        # Calculate move distance: move 70% of remaining distance on first iteration,
+        # then 90% on subsequent iterations (more aggressive as we get closer)
+        move_ratio = 0.7 if iteration == 0 else 0.9
+        move_dist = (horiz_in + offset_inches) * move_ratio
+        
+        # Move
+        motor.move(move_dist)
+        time.sleep(0.3)  # Let robot settle
+        
+        # Re-detect can for next iteration
+        img, dets, _ = frame_func()
+        if img is None:
+            return False, horiz_in, f"Iteration {iteration+1}: No frame after move"
+        
+        # Find the same can (by position/class)
+        new_det = None
+        for d in dets:
+            if d.is_can and d.class_name == det.class_name:
+                # Check if it's likely the same can (similar position)
+                old_x, old_y = det.center
+                new_x, new_y = d.center
+                if abs(old_x - new_x) < 100 and abs(old_y - new_y) < 100:
+                    new_det = d
+                    break
+        
+        if new_det is None:
+            return False, horiz_in, f"Iteration {iteration+1}: Lost can after move"
+        
+        det = new_det
+    
+    # Max iterations reached
+    bx, by = get_bottom_midpoint_pixel(det)
+    if hasattr(camera, 'get_horizontal_distance'):
+        final_cm = camera.get_horizontal_distance(bx, by)
+    else:
+        depth_m = camera.get_depth(bx, by)
+        final_cm = get_horizontal_distance(depth_m * 100) if depth_m > 0 else 0
+    final_in = final_cm / 2.54 if final_cm > 0 else 0
+    
+    return False, final_in, f"Max iterations reached, final distance: {final_in:.1f}in"
