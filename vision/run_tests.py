@@ -209,13 +209,22 @@ class TestRunner:
         initial_right = abs(self.motor._raven.get_motor_encoder(self.motor._R))
         initial_encoder_diff = initial_right - initial_left
         
-        # Phase 1: Steering fade with encoder correction
+        # Phase 1: Steering fade with encoder correction - actively center the can
         if phase1_distance > 0.5:  # Only if meaningful distance
-            self.log(f"  Blind finish Phase 1: {phase1_distance:.1f}in with reduced steering ({last_steering * 0.5:.1f})")
-            reduced_steering = last_steering * 0.5  # 50% of last steering
+            # Calculate steering needed to center based on last_x_offset
+            # If can was off-center, apply correction to center it
+            STEERING_KP = 0.15  # Same as t5()
+            MAX_STEERING = 10
+            # Calculate steering correction needed to center (opposite of offset)
+            centering_steering = -last_x_offset * STEERING_KP
+            centering_steering = max(-MAX_STEERING, min(MAX_STEERING, centering_steering))
+            
+            # Blend: use last_steering (what we were doing) + centering correction
+            # Start with more centering, fade to maintaining last steering
+            self.log(f"  Blind finish Phase 1: {phase1_distance:.1f}in centering (last_x_offset: {last_x_offset:+d}px)")
             phase1_counts = phase1_distance * COUNTS_PER_INCH
             
-            # Drive phase1_distance using drive_forward_continuous with reduced steering
+            # Drive phase1_distance using drive_forward_continuous with steering fade
             while True:
                 left_counts = abs(self.motor._raven.get_motor_encoder(self.motor._L))
                 right_counts = abs(self.motor._raven.get_motor_encoder(self.motor._R))
@@ -224,11 +233,15 @@ class TestRunner:
                 if avg_counts >= phase1_counts:
                     break
                 
-                # Use drive_forward_continuous with reduced steering
-                # Base speed decreases as we approach end of phase
+                # Fade from centering steering to reduced last steering
                 progress = avg_counts / phase1_counts
+                # Start with centering correction, fade to reduced last steering
+                # Early: use centering_steering, Late: use reduced last_steering
+                current_steering = centering_steering * (1.0 - progress) + (last_steering * 0.5) * progress
+                
+                # Base speed decreases as we approach end of phase
                 base_speed = max(12, min(20, (1.0 - progress) * 20 + 12))
-                _, _, _ = self.motor.drive_forward_continuous(base_speed, reduced_steering)
+                _, _, _ = self.motor.drive_forward_continuous(base_speed, current_steering)
                 time.sleep(0.01)
             
             self.motor.stop()
