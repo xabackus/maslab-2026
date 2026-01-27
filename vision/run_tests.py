@@ -201,6 +201,10 @@ class TestRunner:
         DRIVE_SPEED = 20
         MIN_DRIVE_SPEED = 12
         offset_inches = 1.3
+        CENTER_TOLERANCE_PX = 30
+        
+        last_distance = None
+        last_was_centered = False
         
         self.log(f"Approaching can (target: {TARGET_DISTANCE_INCHES} inches)...")
         
@@ -229,6 +233,15 @@ class TestRunner:
                         break
             
             if can is None:
+                if last_was_centered and last_distance is not None:
+                    remaining = last_distance - TARGET_DISTANCE_INCHES
+                    if remaining > 0:
+                        self.log(f"Lost sight but was centered, driving forward {remaining:.1f}in...")
+                        self.motor.stop()
+                        time.sleep(0.2)
+                        self.motor.move(remaining)
+                        self.log(f"Blind finish complete")
+                        return True
                 self.log("Lost sight of can, stopping...")
                 self.motor.stop()
                 return False
@@ -258,13 +271,16 @@ class TestRunner:
             steering = -x_offset * STEERING_KP
             steering = max(-MAX_STEERING, min(MAX_STEERING, steering))
             
+            last_distance = robot_front_distance_inches
+            last_was_centered = abs(x_offset) < CENTER_TOLERANCE_PX
+            
             self.motor.drive_forward_continuous(base_speed, steering)
             
             left_speed = base_speed - steering
             right_speed = base_speed + steering
             left_speed = max(0, min(100, left_speed))
             right_speed = max(0, min(100, right_speed))
-            centered_str = "CENTERED" if abs(x_offset) < 30 else f"off by {x_offset:+d}px"
+            centered_str = "CENTERED" if last_was_centered else f"off by {x_offset:+d}px"
             self.log(f"Bottom dist: {robot_front_distance_inches:.1f}in (target: {TARGET_DISTANCE_INCHES}in) | {centered_str} | L:{left_speed:.0f} R:{right_speed:.0f}")
             
             time.sleep(0.05)
