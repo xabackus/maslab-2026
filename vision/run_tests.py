@@ -175,7 +175,7 @@ class TestRunner:
 
     # Level 2: Integration
     def t5(self):
-        """Approach can using visual servoing."""
+        """Approach can using initial detection and encoder-based distance tracking."""
         print("\n=== [5] Approach Can ===")
         self.abort = False
         
@@ -187,7 +187,26 @@ class TestRunner:
         if not t: self.log("No can"); return False
         if blue_blocks_path(blues, t): self.log("Blue blocks path"); return False
         
-        original_can_color = t.class_name if t.is_can else None
+        x, y, w, h = t.bbox
+        px = x + w // 2
+        py = y + h // 2
+        
+        if hasattr(t, 'depth_m') and t.depth_m > 0:
+            depth_m = t.depth_m
+        else:
+            depth_m = self.cam.get_depth(px, py)
+        
+        if depth_m <= 0:
+            self.log("No valid depth reading"); return False
+        
+        from utils import get_horizontal_distance
+        horiz_cm = get_horizontal_distance(depth_m * 100)
+        horiz_in = horiz_cm / 2.54
+        
+        offset_inches = 1.3
+        robot_front_distance_inches = horiz_in - offset_inches
+        
+        initial_x_offset = t.center[0] - FRAME_WIDTH // 2
         
         self.motor._init()
         self.motor._raven.set_motor_encoder(self.motor._L, 0)
@@ -195,83 +214,51 @@ class TestRunner:
         
         STEERING_KP = 0.15
         MAX_STEERING = 10
-        HEADING_KP = 0.02
-        TARGET_DISTANCE_M = 0.3048
-        TOLERANCE_M = 0.02
+        TARGET_DISTANCE_INCHES = 12
         DRIVE_SPEED = 20
         MIN_DRIVE_SPEED = 12
         
-        self.log(f"Approaching with visual servoing (target: 12 inches)...")
+        import math
+        from config import WHEEL_DIAMETER_INCHES, ENCODER_COUNTS_PER_REV
+        COUNTS_PER_INCH = ENCODER_COUNTS_PER_REV / (math.pi * WHEEL_DIAMETER_INCHES)
+        
+        distance_to_travel_inches = robot_front_distance_inches - TARGET_DISTANCE_INCHES
+        if distance_to_travel_inches <= 0:
+            self.log(f"Already close enough ({robot_front_distance_inches:.1f}in)")
+            return True
+        
+        initial_steering = -initial_x_offset * STEERING_KP
+        initial_steering = max(-MAX_STEERING, min(MAX_STEERING, initial_steering))
+        
+        self.log(f"Initial distance: {robot_front_distance_inches:.1f}in, steering: {initial_steering:.1f}")
+        self.log(f"Driving forward {distance_to_travel_inches:.1f} inches...")
         
         while True:
             if self.abort:
                 self.motor.stop()
                 return False
             
-            img, dets, _ = self.frame()
-            if img is None:
-                self.log("Lost camera feed, stopping...")
-                self.motor.stop()
-                return False
-            
-            can = None
-            if original_can_color:
-                for d in dets:
-                    if d.is_can and d.class_name == original_can_color:
-                        can = d
-                        break
-            
-            if can is None:
-                for d in dets:
-                    if d.is_can:
-                        can = d
-                        break
-            
-            if can is None:
-                self.log("Lost sight of can, stopping...")
-                self.motor.stop()
-                return False
-            
-            x, y, w, h = can.bbox
-            px = x + w // 2
-            py = y + h // 2
-            
-            if hasattr(can, 'depth_m') and can.depth_m > 0:
-                distance_m = can.depth_m
-            else:
-                distance_m = self.cam.get_depth(px, py)
-            
-            if distance_m <= 0:
-                self.log("No valid depth reading, continuing...")
-                time.sleep(0.05)
-                continue
-            
-            error = distance_m - TARGET_DISTANCE_M
-            
-            if error <= TOLERANCE_M:
-                self.motor.stop()
-                self.log(f"Done! Stopped at {distance_m:.3f} m ({distance_m/0.3048:.1f} inches)")
-                return True
-            
-            base_speed = max(MIN_DRIVE_SPEED, min(DRIVE_SPEED, error * 50))
-            
-            x_offset = can.center[0] - FRAME_WIDTH // 2
-            steering = -x_offset * STEERING_KP
-            steering = max(-MAX_STEERING, min(MAX_STEERING, steering))
-            
-            self.motor.drive_forward_continuous(base_speed, steering)
-            
-            centered_str = "CENTERED" if abs(x_offset) < 30 else f"off by {x_offset:+d}px"
             left_counts = abs(self.motor._raven.get_motor_encoder(self.motor._L))
             right_counts = abs(self.motor._raven.get_motor_encoder(self.motor._R))
-            encoder_diff = right_counts - left_counts
-            encoder_correction = encoder_diff * HEADING_KP
-            encoder_correction = max(-3, min(3, encoder_correction))
-            left_speed = base_speed + encoder_correction - steering
-            right_speed = base_speed - encoder_correction + steering
+            avg_counts = (left_counts + right_counts) / 2
+            distance_traveled_inches = avg_counts / COUNTS_PER_INCH
+            
+            remaining_inches = distance_to_travel_inches - distance_traveled_inches
+            
+            if remaining_inches <= 0:
+                self.motor.stop()
+                self.log(f"Done! Traveled {distance_traveled_inches:.1f} inches")
+                return True
+            
+            base_speed = max(MIN_DRIVE_SPEED, min(DRIVE_SPEED, remaining_inches * 2))
+            
+            self.motor.drive_forward_continuous(base_speed, initial_steering)
+            
+            left_speed = base_speed - initial_steering
+            right_speed = base_speed + initial_steering
             left_speed = max(0, min(100, left_speed))
             right_speed = max(0, min(100, right_speed))
-            self.log(f"Dist: {distance_m:.2f}m ({distance_m/0.3048:.0f}in) | {centered_str} | L:{left_speed:.0f} R:{right_speed:.0f}")
+            self.log(f"Remaining: {remaining_inches:.1f}in | L:{left_speed:.0f} R:{right_speed:.0f}")
             
             time.sleep(0.05)
 
