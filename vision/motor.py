@@ -173,6 +173,11 @@ class Motor:
         self._raven.set_motor_encoder(self._L, 0)
         self._raven.set_motor_encoder(self._R, 0)
         
+        # Extended delay before starting motors - critical after servo operations
+        # The Raven board needs time to stabilize between servo and motor operations
+        print(f"[MOTOR DEBUG] Waiting for Raven board to stabilize...")
+        time.sleep(0.3)
+        
         # Start motors with initial speed BEFORE entering loop
         # This helps overcome voltage sag and ensures motors start moving
         initial_speed = MOVE_MIN_SPEED + 5  # Start with slightly higher speed
@@ -184,8 +189,10 @@ class Motor:
             self._raven.set_motor_speed_factor(self._L, initial_speed, reverse=False)
             self._raven.set_motor_speed_factor(self._R, initial_speed, reverse=True)
         
-        # Give motors time to start moving (especially important after voltage sag)
-        time.sleep(0.2)
+        # Give motors extended time to start moving (especially important after voltage sag)
+        # After servo operations, motors may need more time to overcome voltage sag
+        print(f"[MOTOR DEBUG] Waiting for motors to start moving...")
+        time.sleep(0.4)
         
         # Check initial encoder reading
         lc_start = abs(self._raven.get_motor_encoder(self._L))
