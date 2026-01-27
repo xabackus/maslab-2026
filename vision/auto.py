@@ -278,7 +278,7 @@ class AutonomousRunner:
                 self.motor.stop()
                 time.sleep(0.1)
                 img, dets, _ = self.frame()
-                if img is not None and dets:
+                if img is not None and dets is not None and len(dets) > 0:
                     can = get_best_can(dets)
                     if can:
                         self.log("Manual: Approaching can...")
@@ -487,12 +487,18 @@ class AutonomousRunner:
             return True, estimated_alignment_error
     
     def _continuous_search(self):
-        """Fast continuous search - moves forward while detecting cans.
+        """Fast continuous search - moves forward instantly at max speed while detecting cans.
         
         Enhanced with BlueBoundaryGuard to prevent crossing blue lines.
-        Pattern matches strategies.py FindFirstCanStrategy.
+        Pattern matches run_tests.py t8() - moves forward continuously, processing frames while moving.
         """
-        self.log("SEARCHING - Moving forward while detecting...")
+        self.log("SEARCHING - Moving forward instantly while detecting...")
+        
+        # Quick initialization - get one frame to verify camera (matching t8())
+        img, dets, blues = self.frame()
+        if img is None:
+            self.log("Failed to get camera frames")
+            return None
         
         try:
             self.motor._init()
@@ -504,8 +510,8 @@ class AutonomousRunner:
         
         import math
         COUNTS_PER_INCH = ENCODER_COUNTS_PER_REV / (math.pi * WHEEL_DIAMETER_INCHES)
-        search_speed = SEARCH_FORWARD_SPEED  # Use constant from strategies.py
-        max_search_distance_inches = 60
+        search_speed = 40  # Fast search speed (matching t8())
+        max_search_distance_inches = 60  # Maximum distance to search before giving up
         max_search_counts = max_search_distance_inches * COUNTS_PER_INCH
         
         can_found = None
@@ -523,12 +529,25 @@ class AutonomousRunner:
             
             # Check blue guard BEFORE moving (like strategies.py)
             if not self.blue_guard.is_safe_to_advance():
+                self.motor.stop()
                 self.log("Blue boundary detected - avoiding")
                 self._handle_blue_boundary()
                 forward_count = 0  # Reset forward count after avoidance
                 continue
             
-            # Get frame and process (while moving!)
+            # Move forward FIRST (instantly, like user requested)
+            # This ensures robot starts moving immediately
+            if forward_count < SEARCH_FORWARD_BEFORE_TURN:
+                try:
+                    _, _, _ = self.motor.drive_forward_continuous(search_speed, 0)
+                    forward_count += 1
+                except Exception as e:
+                    self.log(f"Drive error: {e}")
+                    self.motor.stop()
+                    time.sleep(0.1)
+                    continue
+            
+            # Get frame and process WHILE moving (continuous live feed)
             img, dets, blues = self.frame()
             
             # Always display frame
@@ -539,6 +558,8 @@ class AutonomousRunner:
             if command:
                 if command == 'abort' or command == 'quit':
                     self.abort = True
+                    self.motor.stop()
+                    return None
                 else:
                     # Manual override - stop autonomous and execute command
                     self.motor.stop()
@@ -547,7 +568,7 @@ class AutonomousRunner:
                     # After manual command, continue search
                     continue
             
-            # Check encoder distance
+            # Check encoder distance (matching t8() pattern)
             try:
                 left_counts = abs(self.motor._raven.get_motor_encoder(self.motor._L))
                 right_counts = abs(self.motor._raven.get_motor_encoder(self.motor._R))
@@ -555,51 +576,166 @@ class AutonomousRunner:
                 distance_moved = avg_counts / COUNTS_PER_INCH
             except Exception as e:
                 self.log(f"Encoder read error: {e}")
-                time.sleep(0.1)
+                time.sleep(0.02)
                 continue
             
+            # Check if we've searched far enough (matching t8())
             if avg_counts >= max_search_counts:
                 self.motor.stop()
-                self.log("Max search distance reached")
+                self.log(f"Max search distance reached ({distance_moved:.1f}in) - no can found")
                 return None
             
-            # Look for cans
+            # Look for cans while moving (matching t8() pattern)
             if img is not None and dets:
                 t = get_best_can(dets)
                 
-                if t and t.confidence >= MIN_CONFIDENCE and not blue_blocks_path(blues, t):
-                    consecutive_detections += 1
-                    
-                    if consecutive_detections >= required_consecutive:
-                        can_found = t
-                        self.motor.stop()
-                        self.log(f"LOCKED ON: {t.class_name}!")
-                        break
+                if t and t.confidence >= MIN_CONFIDENCE:
+                    # Check if blue blocks path to can (matching t8())
+                    if not blue_blocks_path(blues, t):
+                        consecutive_detections += 1
+                        
+                        # Display search status (matching t8() logging pattern)
+                        if loop_count % 10 == 0:  # Log every 10th frame
+                            self.log(f"Searching... {distance_moved:.1f}in | Can detected: {t.class_name} ({consecutive_detections}/{required_consecutive})")
+                        
+                        if consecutive_detections >= required_consecutive:
+                            # Can locked on! Start fast approach phase
+                            can_found = t
+                            self.motor.stop()  # Stop immediately when can is locked (matching t8())
+                            self.log(f"🔒 LOCKED ON: {t.class_name} at {distance_moved:.1f}in! Starting fast approach...")
+                            
+                            # Fast approach phase: go straight/fast to can
+                            # Transition to slow approach when close (~12 inches)
+                            FAST_APPROACH_SPEED = 45
+                            TRANSITION_DISTANCE_INCHES = 12.0  # Transition to slow approach at this distance
+                            offset_inches = 1.3
+                            
+                            original_can_color = t.class_name if t.is_can else None
+                            
+                            # Fast approach loop
+                            while True:
+                                if self.abort:
+                                    self.motor.stop()
+                                    return None
+                                
+                                # Check blue guard
+                                if not self.blue_guard.is_safe_to_advance():
+                                    self.motor.stop()
+                                    self.log("Blue boundary during fast approach - avoiding")
+                                    self._handle_blue_boundary()
+                                    continue
+                                
+                                # Get frame
+                                img, dets, blues = self.frame()
+                                if img is None:
+                                    self.log("Lost frame during fast approach")
+                                    time.sleep(0.02)
+                                    continue
+                                
+                                self._display_frame(img, dets or [], blues, "FAST APPROACH", t, None)
+                                
+                                # Find can
+                                current_can = None
+                                if dets:
+                                    if original_can_color:
+                                        for d in dets:
+                                            if d.is_can and d.class_name == original_can_color:
+                                                current_can = d
+                                                break
+                                    if current_can is None:
+                                        for d in dets:
+                                            if d.is_can:
+                                                current_can = d
+                                                break
+                                
+                                # If lost sight and close enough, transition to slow approach
+                                if current_can is None:
+                                    # Check if we're close enough to transition
+                                    # Use last known distance or estimate
+                                    self.log("Lost sight during fast approach - transitioning to slow approach")
+                                    break
+                                
+                                # Measure distance
+                                bottom_px, bottom_py = get_bottom_midpoint_pixel(current_can)
+                                depth_m = self.cam.get_depth(bottom_px, bottom_py)
+                                
+                                if depth_m <= 0:
+                                    # No depth, but can visible - continue fast approach
+                                    x_offset = current_can.center[0] - FRAME_WIDTH // 2
+                                    steering = -x_offset * STEERING_KP
+                                    steering = max(-MAX_STEERING, min(MAX_STEERING, steering))
+                                    try:
+                                        _, _, _ = self.motor.drive_forward_continuous(FAST_APPROACH_SPEED, steering)
+                                    except Exception as e:
+                                        self.log(f"Fast approach drive error: {e}")
+                                    time.sleep(0.02)
+                                    continue
+                                
+                                # Calculate distance
+                                horiz_cm = get_horizontal_distance(depth_m * 100)
+                                horiz_in = horiz_cm / 2.54
+                                robot_front_distance_inches = horiz_in - offset_inches
+                                
+                                # Check if close enough to transition to slow approach
+                                if robot_front_distance_inches <= TRANSITION_DISTANCE_INCHES:
+                                    self.motor.stop()
+                                    self.log(f"Close enough ({robot_front_distance_inches:.1f}in) - transitioning to slow approach")
+                                    break
+                                
+                                # Fast approach: move fast with steering to center can
+                                x_offset = current_can.center[0] - FRAME_WIDTH // 2
+                                steering = -x_offset * STEERING_KP
+                                steering = max(-MAX_STEERING, min(MAX_STEERING, steering))
+                                
+                                try:
+                                    _, _, _ = self.motor.drive_forward_continuous(FAST_APPROACH_SPEED, steering)
+                                except Exception as e:
+                                    self.log(f"Fast approach drive error: {e}")
+                                    self.motor.stop()
+                                    time.sleep(0.1)
+                                
+                                self.log(f"Fast approach: {robot_front_distance_inches:.1f}in | steering: {steering:.1f}")
+                                time.sleep(0.02)  # Fast loop
+                            
+                            # Transition complete - can_found is set, will call _approach_can() next
+                            break
+                    else:
+                        consecutive_detections = 0  # Reset if blue blocks path (matching t8())
                 else:
-                    consecutive_detections = 0
+                    consecutive_detections = 0  # Reset if no good can (matching t8())
             else:
-                consecutive_detections = 0
+                consecutive_detections = 0  # Reset if no detections (matching t8())
             
-            # Move forward continuously (like strategies.py pattern)
-            # Only move if blue guard says it's safe (checked above)
-            if forward_count < SEARCH_FORWARD_BEFORE_TURN:
-                try:
-                    _, _, _ = self.motor.drive_forward_continuous(search_speed, 0)
-                    forward_count += 1
-                except Exception as e:
-                    self.log(f"Drive error: {e}")
-                    self.motor.stop()
-                    time.sleep(0.1)
-                time.sleep(FRAME_PROCESS_DELAY)  # Use constant from strategies.py
-            else:
-                # After moving forward many times, do a quick scan
+            # Continue moving forward while searching (matching t8() pattern)
+            try:
+                _, _, _ = self.motor.drive_forward_continuous(search_speed, 0)  # Straight line, encoder correction only
+            except Exception as e:
+                self.log(f"Drive error: {e}")
                 self.motor.stop()
-                self.log(f"Moved forward {forward_count} times, doing quick scan...")
-                forward_count = 0
-                
-                # Quick scan pattern (simplified - just continue forward for now)
-                # In full implementation, could add turn scanning here
                 time.sleep(0.1)
+            
+            time.sleep(0.02)  # Fast loop - 20ms (~50fps processing, matching t8())
+        
+        # Can found! Transition immediately to approach (matching t8() pattern)
+        if can_found is None:
+            self.motor.stop()
+            self.log("Search complete - no can found")
+            return None
+        
+        # Show can found briefly (matching t8())
+        img, dets, blues = self.frame()
+        if img is not None:
+            # Display found can (similar to t8()'s _show_can_found)
+            self._display_frame(img, dets or [], blues, "CAN FOUND", can_found, None)
+        time.sleep(0.5)  # Brief visual confirmation (matching t8())
+        
+        # Reset encoders for approach (matching t8())
+        try:
+            self.motor._init()
+            self.motor._raven.set_motor_encoder(self.motor._L, 0)
+            self.motor._raven.set_motor_encoder(self.motor._R, 0)
+        except Exception as e:
+            self.log(f"Motor reinit error: {e}")
         
         return can_found
     
@@ -777,7 +913,7 @@ class AutonomousRunner:
                 time.sleep(0.1)
                 # Check one more time after brief pause
                 img, dets, _ = self.frame()
-                if img is not None and dets:
+                if img is not None and dets is not None and len(dets) > 0:
                     can_check = None
                     if original_can_color:
                         for d in dets:
@@ -922,7 +1058,7 @@ class AutonomousRunner:
             self._display_frame(img, dets or [], [], "FINDING ZONE", None, None)
             
             if img is None:
-                time.sleep(0.05)
+                time.sleep(0.1)  # Matching t9() timing
                 continue
             
             zones = [d for d in dets if d.is_zone and color in d.class_name and d.depth_m > 0]
@@ -1044,21 +1180,21 @@ class AutonomousRunner:
             time.sleep(0.03)
     
     def _release_can(self):
-        """Release can and back up with proper recovery delays."""
+        """Release can and back up with proper recovery delays (matching t0() pattern)."""
         self.log("RELEASING...")
         
         img, dets, _ = self.frame()
         self._display_frame(img, dets or [], [], "RELEASING", None, None)
         
-        # Stop motors before opening claw, then add recovery delay
+        # Stop motors before opening claw, then add recovery delay (matching t0())
         self.motor.stop()
         time.sleep(0.1)
         
         try:
             self.claw.open()
             time.sleep(0.5)  # Recovery delay after claw operation
+            time.sleep(0.2)  # Additional recovery delay (matching t0())
             self.motor.move(-6)
-            time.sleep(0.2)
         except Exception as e:
             self.log(f"Release error: {e}")
             return False
