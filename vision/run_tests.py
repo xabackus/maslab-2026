@@ -500,6 +500,12 @@ class TestRunner:
         self.log(f"Moving forward quickly ({target_inches} inches at speed {fast_speed})...")
         
         # Drive forward at high speed until target distance reached
+        # Check for blue boundaries periodically during movement using HSV detection
+        blue_check_counter = 0
+        blue_check_interval = 15  # Check every 15 iterations (~150ms) - balance between safety and performance
+        blue_encountered = False
+        actual_inches = 0
+        
         while True:
             left_counts = abs(self.motor._raven.get_motor_encoder(self.motor._L))
             right_counts = abs(self.motor._raven.get_motor_encoder(self.motor._R))
@@ -508,6 +514,51 @@ class TestRunner:
             if avg_counts >= target_counts:
                 break
             
+            # Check for blue boundaries periodically (not every loop for performance)
+            blue_check_counter += 1
+            if blue_check_counter >= blue_check_interval:
+                blue_check_counter = 0
+                
+                # Get frame and detect blue boundaries using HSV
+                img, dets, blues = self.frame()
+                
+                if blues:
+                    # Check if blue boundary is too close using existing blue_safe function
+                    safe, nearest_blue_dist = self.blue_safe(blues)
+                    
+                    if not safe:
+                        # Blue boundary too close - stop immediately
+                        self.motor.stop()
+                        blue_encountered = True
+                        nearest_blue_cm = nearest_blue_dist * 100
+                        actual_inches = avg_counts / COUNTS_PER_INCH
+                        
+                        self.log(f"⚠️ BLUE BOUNDARY DETECTED at {nearest_blue_cm:.0f}cm! Stopping movement...")
+                        self.log(f"Movement stopped early at {actual_inches:.1f}in (target: {target_inches}in)")
+                        
+                        # Back up for safety margin
+                        time.sleep(0.2)
+                        backup_inches = 6
+                        self.log(f"Backing up {backup_inches} inches for safety...")
+                        try:
+                            backup_actual = self.motor.move(-backup_inches)
+                            self.log(f"Backed up {abs(backup_actual):.1f} inches")
+                            time.sleep(0.3)
+                        except Exception as e:
+                            self.log(f"Backup error: {e}")
+                        
+                        # Turn to avoid blue boundary and continue search
+                        self.log("Turning 90 degrees to avoid blue boundary...")
+                        time.sleep(0.2)
+                        try:
+                            turn_actual = self.motor.turn(90)
+                            self.log(f"Turned {turn_actual:.1f} degrees")
+                            time.sleep(0.3)
+                        except Exception as e:
+                            self.log(f"Turn error: {e}")
+                        
+                        break
+            
             # Drive forward at high speed with encoder-based straight-line correction
             _, _, _ = self.motor.drive_forward_continuous(fast_speed, 0)  # No visual steering, just encoder correction
             time.sleep(0.01)
@@ -515,13 +566,19 @@ class TestRunner:
         self.motor.stop()
         
         # Verify movement accuracy
-        final_left = abs(self.motor._raven.get_motor_encoder(self.motor._L))
-        final_right = abs(self.motor._raven.get_motor_encoder(self.motor._R))
-        final_avg = (final_left + final_right) / 2
-        actual_inches = final_avg / COUNTS_PER_INCH
-        encoder_diff = abs(final_right - final_left)
-        
-        self.log(f"Movement complete: {actual_inches:.1f}in (target: {target_inches}in) | Encoder diff: {encoder_diff:.0f}")
+        if not blue_encountered:
+            final_left = abs(self.motor._raven.get_motor_encoder(self.motor._L))
+            final_right = abs(self.motor._raven.get_motor_encoder(self.motor._R))
+            final_avg = (final_left + final_right) / 2
+            actual_inches = final_avg / COUNTS_PER_INCH
+            encoder_diff = abs(final_right - final_left)
+            
+            self.log(f"Movement complete: {actual_inches:.1f}in (target: {target_inches}in) | Encoder diff: {encoder_diff:.0f}")
+        else:
+            # Already logged above when blue was encountered
+            encoder_diff = abs(abs(self.motor._raven.get_motor_encoder(self.motor._R)) - 
+                             abs(self.motor._raven.get_motor_encoder(self.motor._L)))
+            self.log(f"Movement stopped due to blue boundary | Final encoder diff: {encoder_diff:.0f}")
         
         # Longer pause for robot to fully settle after fast movement
         time.sleep(0.8)  # Increased from 0.3s - robot needs time to settle
