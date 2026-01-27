@@ -84,7 +84,9 @@ class Motor:
         # If left > right, robot drifted CW, speed up right (negative correction)
         encoder_diff = right_counts - left_counts
         encoder_correction = encoder_diff * HEADING_KP
-        encoder_correction = max(-5, min(5, encoder_correction))  # Limit correction
+        # When visual steering is active, use smaller encoder correction limit (±3)
+        # to prevent excessive corrections that cause oscillation (matches Xander's approach)
+        encoder_correction = max(-3, min(3, encoder_correction))  # Reduced limit for visual steering
         
         # Combine: visual steering + encoder correction
         # Positive steering = turn right = speed up left, slow right
@@ -99,6 +101,9 @@ class Motor:
         # Apply motor speeds (forward = reverse=True for left, reverse=False for right)
         self._raven.set_motor_speed_factor(self._L, left_speed, reverse=True)
         self._raven.set_motor_speed_factor(self._R, right_speed, reverse=False)
+        
+        # Return actual speeds and encoder_diff for logging/analysis
+        return left_speed, right_speed, encoder_diff
 
     def turn(self, deg):
         """Turn by degrees. Positive=CCW, negative=CW. Returns actual."""
@@ -197,7 +202,6 @@ class Motor:
 
         cur = self._heading()
         cum += self._rotation(last_h, cur)
-        print(f"[MOTOR DEBUG] Turn complete: {cum:.1f} degrees")
         return cum if not cw else -abs(cum)
 
     def move(self, inches):
