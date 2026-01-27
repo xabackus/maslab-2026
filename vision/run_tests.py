@@ -1,4 +1,4 @@
-"""Test Runner. Keys: 1-9,0 for tests, b=backward, q=quit, ESC=abort, s=save"""
+"""Test Runner. Keys: 1-9,0 for tests, a=turn around, b=backward, q=quit, ESC=abort, s=save"""
 import cv2
 import time
 import numpy as np
@@ -139,8 +139,46 @@ class TestRunner:
         self.log(msg)
         if success:
             self.log(f"Approach complete - final distance: {final_dist:.1f}in")
+            
+            # Final alignment: ensure robot is perfectly straight towards can
+            # This helps ensure the robot body is aligned, not just the camera
+            self.log("Final alignment: centering on can...")
+            alignment_attempts = 0
+            max_alignment_attempts = 5
+            alignment_threshold_px = 10  # Pixels from center
+            
+            while alignment_attempts < max_alignment_attempts:
+                img, dets, _ = self.frame()
+                if img is None:
+                    break
+                if dets is None:
+                    dets = []
+                
+                # Find the can
+                can = get_best_can(dets)
+                if not can:
+                    break
+                
+                # Check if can is centered
+                x_offset = can.center[0] - FRAME_WIDTH // 2
+                if abs(x_offset) <= alignment_threshold_px:
+                    self.log(f"Aligned! Can offset: {x_offset:.0f}px")
+                    break
+                
+                # Calculate turn angle based on offset
+                # Convert pixel offset to approximate turn angle
+                # Assuming ~60 degree FOV: 640px width = 60 degrees
+                # So 1 pixel ≈ 60/640 ≈ 0.094 degrees
+                turn_angle = x_offset * (60.0 / FRAME_WIDTH) * 0.5  # Scale down for smoother alignment
+                turn_angle = max(-5, min(5, turn_angle))  # Limit to ±5 degrees per adjustment
+                
+                self.log(f"Adjusting: {turn_angle:.1f}deg (offset: {x_offset:.0f}px)")
+                self.motor.turn(turn_angle)
+                time.sleep(0.2)
+                alignment_attempts += 1
+            
             # Add forward movement to help can fall into claw
-            time.sleep(0.2)  # Brief pause after approach stops
+            time.sleep(0.2)  # Brief pause after alignment
             self.log(f"Moving forward 4.5in (to help can fall in)...")
             self.motor.move(4.5)
             self.log(f"Forward movement complete")
@@ -300,6 +338,33 @@ class TestRunner:
             self.motor.turn(30); time.sleep(0.3)
         self.log("Zone not found"); return False
 
+    def t10(self):
+        print("\n=== [A] Turn Around to Zone ===")
+        """Turn around 180 degrees to face zone direction (assumes can is already grabbed)."""
+        self.abort = False
+        # Ensure motors are stopped and power supply has recovered (especially after grab)
+        self.motor.stop()
+        time.sleep(0.3)  # Recovery delay - critical if called after t7 (grab)
+        
+        self.log("Turning around 180 degrees to face zone...")
+        # Turn 180 degrees to face opposite direction (towards zone)
+        actual_turn = self.motor.turn(180)
+        self.log(f"Turned {actual_turn:.1f}deg")
+        
+        # Verify we can see a zone after turning
+        time.sleep(0.3)  # Let things settle
+        img, dets, _ = self.frame()
+        if img is not None and dets:
+            color = self.can_color or 'green'
+            zones = [d for d in dets if d.is_zone and color in d.class_name and d.depth_m > 0]
+            if zones:
+                self.log(f"Zone visible: {zones[0].class_name}")
+                return True
+            else:
+                self.log("Zone not visible after turn, but turn complete")
+                return True  # Still return True since turn completed
+        return True
+
     def t0(self):
         print("\n" + "="*40 + "\n=== [0] FULL CYCLE ===\n" + "="*40)
         self.abort = False; self.can_color = None
@@ -362,8 +427,8 @@ class TestRunner:
                     cv2.circle(disp, (x+w//2, y+h), 5, (255,0,255), -1)
                 if self.status:
                     cv2.putText(disp, self.status, (10,460), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0,255,0), 1)
-                cv2.rectangle(disp, (480,35), (635,200), (30,30,30), -1)
-                for i, txt in enumerate(["[1]Open [2]Close","[3]Fwd [B]Back [4]Turn","[5]Approach","[6]Blue [7]Grab","[8]Search [9]Zone","[0] FULL CYCLE"]):
+                cv2.rectangle(disp, (480,35), (635,225), (30,30,30), -1)
+                for i, txt in enumerate(["[1]Open [2]Close","[3]Fwd [B]Back [4]Turn","[5]Approach","[6]Blue [7]Grab","[8]Search [9]Zone","[A]Turn Around","[0] FULL CYCLE"]):
                     cv2.putText(disp, txt, (485, 52+i*25), cv2.FONT_HERSHEY_SIMPLEX, 0.35, (200,200,200), 1)
                 cv2.imshow('Tests', disp)
                 k = cv2.waitKey(1) & 0xFF
@@ -379,6 +444,7 @@ class TestRunner:
                 elif k == ord('7'): self.t7()
                 elif k == ord('8'): self.t8()
                 elif k == ord('9'): self.t9()
+                elif k == ord('a') or k == ord('A'): self.t10()
                 elif k == ord('0'): self.t0()
                 elif k == ord('s'): cv2.imwrite(f'snap_{int(time.time())}.png', disp)
         finally:
