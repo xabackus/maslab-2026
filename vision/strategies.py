@@ -14,12 +14,17 @@ Usage:
 import time
 import sys
 from typing import Tuple, Dict
+
 from depth import RealSenseCamera
 from yolo import YOLODetector
 from hsv import BlueBoundaryDetector
 from motor import Motor
 from claw import Claw
 from utils import blue_blocks_path, get_best_can, approach_can_iterative, get_horizontal_distance
+
+# ============================================================================
+# CONSTANTS
+# ============================================================================
 
 FRAME_WIDTH = 640
 FRAME_HEIGHT = 480
@@ -115,6 +120,10 @@ ZONE_SEARCH_TURNS = 12
 ZONE_TURN_ANGLE = 30
 
 
+# ============================================================================
+# BLUE BOUNDARY GUARD
+# ============================================================================
+
 class BlueBoundaryGuard:
     """Monitor and enforce blue boundary safety limits.
     
@@ -166,6 +175,12 @@ class BlueBoundaryGuard:
             return True
         return self.nearest_blue_distance > self.safety_distance_m
     
+
+
+# ============================================================================
+# BASE STRATEGY
+# ============================================================================
+
 class BaseStrategy:
     """Base class for all autonomous strategies.
     
@@ -280,12 +295,34 @@ class BaseStrategy:
         reinit_delay = MOTOR_REINIT_BACKWARD_DELAY if is_backward else MOTOR_REINIT_DELAY
         time.sleep(reinit_delay)
     
+    def _is_claw_available(self):
+        """Check if claw hardware is available.
+        
+        Returns:
+            True if claw can be initialized, False otherwise
+        """
+        try:
+            if self.claw._raven is None:
+                self.claw._init()
+            return self.claw._raven is not None
+        except Exception:
+            return False
+    
     def _grab_can_with_recovery(self):
-        """Grab can with proper voltage recovery delays."""
+        """Grab can with proper voltage recovery delays.
+        
+        If claw is not available, waits for synchronization time without operating claw.
+        """
         self.motor.stop()
         time.sleep(MOTOR_STOP_BEFORE_CLAW_DELAY)
-        self.claw.grab()
-        time.sleep(CLAW_GRAB_ADDITIONAL_RECOVERY)
+        
+        if self._is_claw_available():
+            self.claw.grab()
+            time.sleep(CLAW_GRAB_ADDITIONAL_RECOVERY)
+        else:
+            # Claw not available - wait for synchronization time
+            # grab() = open() + 0.5s + close() + 0.8s = ~1.3s total
+            time.sleep(CLAW_GRAB_TOTAL_DELAY + CLAW_GRAB_ADDITIONAL_RECOVERY)
     
     def _handle_blue_boundary(self):
         """Back up and turn away from blue boundary."""
@@ -303,6 +340,11 @@ class BaseStrategy:
         self.motor.turn(angle)
         time.sleep(TURN_SETTLE_DELAY)
         return self._get_frame()
+
+
+# ============================================================================
+# FIND FIRST CAN STRATEGY
+# ============================================================================
 
 class FindFirstCanStrategy(BaseStrategy):
     """Find and grab the first can encountered.
@@ -387,6 +429,11 @@ class FindFirstCanStrategy(BaseStrategy):
             'can_color': self.first_can_color,
             'final_distance': final_dist
         }
+
+
+# ============================================================================
+# FIND MATCHING CANS STRATEGY
+# ============================================================================
 
 class FindMatchingCansStrategy(BaseStrategy):
     """Find and grab cans matching a target color.
@@ -521,6 +568,11 @@ class FindMatchingCansStrategy(BaseStrategy):
                 return det
         return None
 
+
+# ============================================================================
+# TWO CAN STRATEGY
+# ============================================================================
+
 class TwoCanStrategy(BaseStrategy):
     """Find first can, then find 1 matching can (total: 2 cans).
     
@@ -587,6 +639,11 @@ class TwoCanStrategy(BaseStrategy):
             'first_can_result': results['first_can'],
             'matching_cans_result': results['matching_cans']
         }
+
+
+# ============================================================================
+# THREE CAN STRATEGY
+# ============================================================================
 
 class ThreeCanStrategy(BaseStrategy):
     """Find first can, then find matching cans (total: 1-3 cans).
@@ -699,6 +756,11 @@ class ThreeCanStrategy(BaseStrategy):
             'matching_cans_result': results['matching_cans'],
             'zone_result': results['zone']
         }
+
+
+# ============================================================================
+# NAVIGATE TO ZONE STRATEGY
+# ============================================================================
 
 class NavigateToZoneStrategy(BaseStrategy):
     """Navigate to zone matching can color and release cans.
@@ -860,14 +922,24 @@ class NavigateToZoneStrategy(BaseStrategy):
         
         self.motor.stop()
         time.sleep(MOTOR_STOP_BEFORE_CLAW_DELAY)
-        self.claw.open()
-        time.sleep(CLAW_OPEN_RECOVERY_DELAY)
+        
+        if self._is_claw_available():
+            self.claw.open()
+            time.sleep(CLAW_OPEN_RECOVERY_DELAY)
+        else:
+            # Claw not available - wait for synchronization time
+            # open() typically takes ~0.2-0.3s + recovery delay
+            time.sleep(CLAW_OPEN_RECOVERY_DELAY)
         self._prepare_motor_after_servo(is_backward=True)
         self.motor.move(-6)
         time.sleep(MOTOR_RECOVERY_AFTER_SERVO_BACKWARD_DELAY)
         
         return {'success': True, 'zone_color': f'{self.can_color}_zone', 'final_distance': final_dist, 'cans_released': True}
 
+
+# ============================================================================
+# FULL CYCLE STRATEGY
+# ============================================================================
 
 class FullCycleStrategy(BaseStrategy):
     """Complete autonomous cycle: 3 cans → zone → release.
