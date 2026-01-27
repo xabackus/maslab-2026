@@ -1,7 +1,9 @@
-"""Shared utility functions for MASLAB 2026 vision."""
+"""Shared utility functions"""
+
 import numpy as np
 from config import (FRAME_WIDTH, FRAME_HEIGHT, MIN_CONFIDENCE,
-                    BBOX_MARGIN, MIN_CAN_HEIGHT_PX, MAX_CAN_HEIGHT_PX, CENTER_TOLERANCE_PX)
+                    BBOX_MARGIN, MIN_CAN_HEIGHT_PX, MAX_CAN_HEIGHT_PX, CENTER_TOLERANCE_PX,
+                    STEERING_KP, MAX_STEERING, GRAB_DISTANCE_INCHES, DRIVE_SPEED, MIN_DRIVE_SPEED)
 import time
 
 # Fixed angle cosine for horizontal distance calculation
@@ -106,121 +108,61 @@ def blue_blocks_path(blues, target):
 
 
 def approach_can_iterative(det, camera, motor, frame_func, offset_inches=1.3, max_iterations=3, close_threshold_inches=2.0):
-    """Iteratively approach a can using distance measurements.
+    """Approach a can using continuous visual servoing (based on xander's pattern).
     
-    Uses iterative approach: measure, move partway, re-measure, move again.
-    Simply uses center pixel of bbox - no complex bottom midpoint logic.
+    Continuously drives forward while simultaneously correcting heading using both
+    visual feedback (object position) and encoder feedback (wheel drift).
+    Moves smoothly toward target, constantly re-centering while moving.
     
     Args:
-        det: Detection object (can)
+        det: Detection object (can) - initial detection
         camera: Camera object with get_depth() and optionally get_horizontal_distance()
-        motor: Motor object with move() method
+        motor: Motor object with drive_forward_continuous() and stop() methods
         frame_func: Function that returns (img, dets, blues) - for re-detection
         offset_inches: Offset to add to distance (camera-to-front compensation)
-        max_iterations: Maximum number of approach iterations
+        max_iterations: Maximum number of approach iterations (unused in continuous mode)
         close_threshold_inches: Stop when within this distance (inches)
     
     Returns:
         (success: bool, final_distance_inches: float, message: str)
     """
-    for iteration in range(max_iterations):
-        # Always center the can horizontally before measuring distance
-        # This ensures robot is facing the can, making depth measurement accurate
-        # Also re-centers after each move to correct for drift/slant
-        max_centering_attempts = 3
-        for centering_attempt in range(max_centering_attempts):
-            offset_px = det.center[0] - FRAME_WIDTH // 2
-            if abs(offset_px) <= CENTER_TOLERANCE_PX:
-                break  # Centered enough
-            
-            # Turn toward can using proportional control (same as t5 approach)
-            turn_angle = max(-15, min(15, -offset_px * 0.1))
-            motor.turn(turn_angle)
-            time.sleep(0.5)  # Let turn complete and settle
-            
-            # Re-detect can after turning
-            img, dets, _ = frame_func()
-            if img is None:
-                return False, 0, f"Iteration {iteration+1}: No frame after turn"
-            
-            # Find the same can
-            new_det = None
-            for d in dets:
-                if d.is_can and d.class_name == det.class_name:
-                    new_det = d
-                    break
-            if new_det is None:
-                for d in dets:
-                    if d.is_can:
-                        new_det = d
-                        break
-            if new_det is None:
-                return False, 0, f"Iteration {iteration+1}: Lost can during centering"
-            det = new_det
+    motor._init()
+    
+    # Reset encoders for straight-line correction baseline
+    motor._raven.set_motor_encoder(motor._L, 0)
+    motor._raven.set_motor_encoder(motor._R, 0)
+    
+    # Track original can color for re-detection
+    original_can_color = det.class_name if det.is_can else None
+    
+    # Visual servoing loop - continuously drive forward while correcting
+    loop_count = 0
+    max_loops = 200  # Safety limit (200 * 0.05s = 10 seconds max)
+    lost_frames = 0
+    max_lost_frames = 5
+    
+    while loop_count < max_loops:
+        loop_count += 1
         
-        # Use center pixel of bbox - simple and reliable
-        x, y, w, h = det.bbox
-        px = x + w // 2  # Center x
-        py = y + h // 2  # Center y (middle of can)
-        
-        # Measure horizontal distance at center pixel
-        if hasattr(camera, 'get_horizontal_distance'):
-            # Use LIDAR if available
-            horiz_cm = camera.get_horizontal_distance(px, py)
-            if horiz_cm <= 0:
-                return False, 0, f"Iteration {iteration+1}: No LIDAR reading"
-        else:
-            # Use depth sensor - sample small area around center for robustness
-            depths = []
-            for dy in range(-2, 3):
-                for dx in range(-2, 3):
-                    sample_x = max(0, min(px + dx, FRAME_WIDTH - 1))
-                    sample_y = max(0, min(py + dy, FRAME_HEIGHT - 1))
-                    d = camera.get_depth(sample_x, sample_y)
-                    if d > 0:
-                        depths.append(d)
-            
-            if not depths:
-                return False, 0, f"Iteration {iteration+1}: No depth reading"
-            
-            depth_m = np.median(depths)
-            horiz_cm = get_horizontal_distance(depth_m * 100)
-        
-        horiz_in = horiz_cm / 2.54
-        
-        # Check if close enough
-        if horiz_in <= close_threshold_inches:
-            return True, horiz_in, f"Close enough ({horiz_in:.1f}in)"
-        
-        # Calculate move distance: use smaller increments to reduce drift accumulation
-        # Friction/motor differences cause drift proportional to distance traveled (~3px per inch)
-        # Moving in smaller chunks + re-centering reduces total drift
-        # Calibrated values (see log.txt): avg drift 2.99px/inch, max safe move 10.0in
-        move_ratio = 0.6 if iteration == 0 else 0.8  # Conservative ratios (calibrated)
-        calculated_move = (horiz_in + offset_inches) * move_ratio
-        
-        # Limit maximum move distance to reduce drift accumulation
-        # Calibrated: 10.0 inches keeps drift < 50px (acceptable)
-        max_move_per_step = 10.0  # Calibrated value from drift tests
-        move_dist = min(calculated_move, max_move_per_step)
-        
-        # Move forward
-        motor.move(move_dist)
-        time.sleep(0.6)  # Wait longer for robot to fully settle after movement
-        # This helps with slanted approaches - gives time for robot to stabilize
-        
-        # Re-detect can after moving (it may have drifted left/right due to slant)
+        # Get fresh frame and detect can
         img, dets, _ = frame_func()
         if img is None:
-            return False, horiz_in, f"Iteration {iteration+1}: No frame after move"
+            lost_frames += 1
+            if lost_frames >= max_lost_frames:
+                motor.stop()
+                return False, 0, "Lost camera feed"
+            time.sleep(0.05)
+            continue
         
-        # Find any can (prefer same color, but accept any if we lost the original)
+        lost_frames = 0
+        
+        # Find the can (prefer same color, but accept any if we lost the original)
         new_det = None
-        # First try to find same color can
-        for d in dets:
-            if d.is_can and d.class_name == det.class_name:
-                new_det = d
-                break
+        if original_can_color:
+            for d in dets:
+                if d.is_can and d.class_name == original_can_color:
+                    new_det = d
+                    break
         
         # If no same color, just get any can
         if new_det is None:
@@ -230,20 +172,97 @@ def approach_can_iterative(det, camera, motor, frame_func, offset_inches=1.3, ma
                     break
         
         if new_det is None:
-            return False, horiz_in, f"Iteration {iteration+1}: No can found after move"
+            motor.stop()
+            return False, 0, "Lost sight of can"
         
         det = new_det
-        # Loop will re-center the can before next measurement (corrects for drift/slant)
+        
+        # Use center pixel of bbox for distance measurement
+        x, y, w, h = det.bbox
+        px = x + w // 2  # Center x
+        py = y + h // 2  # Center y (middle of can)
+        
+        # Measure horizontal distance - use detection depth if available, otherwise center pixel
+        if hasattr(camera, 'get_horizontal_distance'):
+            # Use LIDAR if available
+            horiz_cm = camera.get_horizontal_distance(px, py)
+            if horiz_cm <= 0:
+                motor.stop()
+                return False, 0, "No LIDAR reading"
+        else:
+            # Use detection depth if available, otherwise get depth at center pixel
+            if hasattr(det, 'depth_m') and det.depth_m > 0:
+                depth_m = det.depth_m
+            else:
+                depth_m = camera.get_depth(px, py)
+            
+            if depth_m <= 0:
+                motor.stop()
+                return False, 0, "No depth reading"
+            
+            horiz_cm = get_horizontal_distance(depth_m * 100)
+        
+        horiz_in = horiz_cm / 2.54
+        
+        # Account for camera-to-front offset
+        # Camera is offset_inches in front of robot front, so robot front distance is horiz_in - offset_inches
+        robot_front_distance = horiz_in - offset_inches
+        
+        # Check if close enough to grab (robot front should be at close_threshold_inches)
+        if robot_front_distance <= close_threshold_inches:
+            motor.stop()
+            return True, robot_front_distance, f"Close enough (robot front: {robot_front_distance:.1f}in)"
+        
+        # Calculate base forward speed (slow down as approaching)
+        error_inches = robot_front_distance - close_threshold_inches
+        base_speed = max(MIN_DRIVE_SPEED, min(DRIVE_SPEED, error_inches * 2))
+        
+        # Calculate steering correction based on x-offset from center
+        x_offset = det.center[0] - FRAME_WIDTH // 2
+        
+        # Visual steering calculation
+        # Positive x_offset = object right = turn right = speed up left, slow right
+        # Negative x_offset = object left = turn left = slow left, speed up right
+        steering = -x_offset * STEERING_KP
+        steering = max(-MAX_STEERING, min(MAX_STEERING, steering))
+        
+        # Drive forward with combined corrections (visual + encoder)
+        motor.drive_forward_continuous(base_speed, steering)
+        
+        # Small delay for loop timing (~50ms like xander's code)
+        time.sleep(0.05)
     
-    # Max iterations reached - measure final distance
-    x, y, w, h = det.bbox
+    # Max loops reached - stop and measure final distance
+    motor.stop()
+    
+    # Final measurement
+    img, dets, _ = frame_func()
+    if img is None or not dets:
+        return False, 0, "Max loops reached, no final measurement"
+    
+    # Find any can for final measurement
+    final_det = None
+    for d in dets:
+        if d.is_can:
+            final_det = d
+            break
+    
+    if final_det is None:
+        return False, 0, "Max loops reached, lost can"
+    
+    x, y, w, h = final_det.bbox
     px, py = x + w // 2, y + h // 2
     
     if hasattr(camera, 'get_horizontal_distance'):
         final_cm = camera.get_horizontal_distance(px, py)
     else:
-        depth_m = camera.get_depth(px, py)
+        # Use detection depth if available, otherwise get depth at center pixel
+        if hasattr(final_det, 'depth_m') and final_det.depth_m > 0:
+            depth_m = final_det.depth_m
+        else:
+            depth_m = camera.get_depth(px, py)
         final_cm = get_horizontal_distance(depth_m * 100) if depth_m > 0 else 0
     final_in = final_cm / 2.54 if final_cm > 0 else 0
+    final_robot_front_distance = final_in - offset_inches
     
-    return False, final_in, f"Max iterations reached, final distance: {final_in:.1f}in"
+    return False, final_robot_front_distance, f"Max loops reached, final distance (robot front): {final_robot_front_distance:.1f}in"
