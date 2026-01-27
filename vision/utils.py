@@ -37,14 +37,27 @@ def is_ready_to_measure(det):
     return True, "READY"
 
 
-def get_bottom_midpoint_depth(det, camera):
-    """Get depth at bottom midpoint pixel of bbox (where can touches floor)."""
+def get_bottom_midpoint_pixel(det):
+    """Get bottom midpoint pixel coordinates of bbox (where can touches floor).
+    
+    Returns:
+        (x, y): Pixel coordinates of bottom midpoint
+    """
     x, y, w, h = det.bbox
     # Bottom midpoint: center x, bottom y
     bx = x + w // 2
     by = y + h - 1  # Bottom pixel of bbox
     by = min(by, FRAME_HEIGHT - 1)  # Clamp to frame bounds
+    return bx, by
+
+
+def get_bottom_midpoint_depth(det, camera):
+    """Get depth at bottom midpoint pixel of bbox (where can touches floor).
     
+    DEPRECATED: Use get_bottom_midpoint_pixel() + LIDAR get_horizontal_distance() instead.
+    This function is kept for backward compatibility.
+    """
+    bx, by = get_bottom_midpoint_pixel(det)
     return camera.get_depth(bx, by)
 
 
