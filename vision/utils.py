@@ -3,7 +3,7 @@ import numpy as np
 from config import (FRAME_WIDTH, FRAME_HEIGHT, MIN_CONFIDENCE,
                     BBOX_MARGIN, MIN_CAN_HEIGHT_PX, MAX_CAN_HEIGHT_PX, CENTER_TOLERANCE_PX)
 
-
+# Fixed angle cosine for horizontal distance calculation
 HORIZ_COS = 0.52249856471
 
 
@@ -40,14 +40,24 @@ def is_ready_to_measure(det):
 def get_bottom_midpoint_pixel(det):
     """Get bottom midpoint pixel coordinates of bbox (where can touches floor).
     
+    At far distances, the bbox bottom might still be on the can, not the floor.
+    We offset slightly below the bbox to ensure we're sampling the floor.
+    
     Returns:
-        (x, y): Pixel coordinates of bottom midpoint
+        (x, y): Pixel coordinates of bottom midpoint (offset below bbox to hit floor)
     """
     x, y, w, h = det.bbox
     # Bottom midpoint: center x, bottom y
     bx = x + w // 2
-    by = y + h - 1  # Bottom pixel of bbox
+    
+    # Offset below bbox to ensure we're sampling floor, not can
+    # At far distances (small h), bbox is less accurate, so use larger offset
+    # At close distances (large h), smaller offset is fine
+    # Scale offset with can height: small can (far) = larger offset
+    offset_below = max(3, min(8, int(50 / max(h, 10))))  # 3-8 pixels below bbox
+    by = y + h - 1 + offset_below  # Below bottom pixel of bbox
     by = min(by, FRAME_HEIGHT - 1)  # Clamp to frame bounds
+    
     return bx, by
 
 
