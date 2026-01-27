@@ -58,9 +58,10 @@ class TestRunner:
         print("\n=== [2] Claw Close ===")
         # Stop motors before closing to prevent voltage sag
         self.motor.stop()
-        time.sleep(0.1)
+        time.sleep(0.2)  # Ensure motors are fully stopped
         self.claw.close()
-        time.sleep(0.2)  # Recovery delay after closing
+        # Extended recovery delay after closing - critical for power supply to stabilize
+        time.sleep(0.5)
         self.log("Closed")
 
     def t3(self):
@@ -72,10 +73,28 @@ class TestRunner:
 
     def t3b(self):
         print("\n=== [B] Motor Backward 6in ===")
-        # Ensure motors are stopped and power supply has recovered
+        # Ensure motors are stopped and power supply has fully recovered
+        # This is especially critical after claw operations
+        print("  Stopping motors...")
         self.motor.stop()
-        time.sleep(0.2)  # Recovery delay after any claw operations
-        self.log(f"Moved {self.motor.move(-6):.1f}in")
+        time.sleep(0.5)  # Extended recovery delay - power supply needs time to stabilize
+        # Double-check motors are stopped before attempting movement
+        print("  Double-checking motors stopped...")
+        self.motor.stop()
+        time.sleep(0.1)
+        print("  Attempting backward movement...")
+        try:
+            result = self.motor.move(-6)
+            self.log(f"Moved {result:.1f}in")
+        except Exception as e:
+            print(f"  ERROR during backward movement: {e}")
+            self.log(f"ERROR: {e}")
+            # Try stopping again and wait longer
+            self.motor.stop()
+            time.sleep(0.5)
+            print("  Retrying after extended delay...")
+            result = self.motor.move(-6)
+            self.log(f"Moved {result:.1f}in (retry)")
 
     def t4(self):
         print("\n=== [4] Motor Turn 90 ===")
