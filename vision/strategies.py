@@ -147,6 +147,10 @@ class BlueBoundaryGuard:
         
     def update(self):
         """Update blue boundary detection and tracking."""
+        # Ensure camera is started before use
+        if self.camera._pipeline is None:
+            self.camera.start()
+        
         img, _ = self.camera.get_frames()
         if img is None:
             return
@@ -250,6 +254,10 @@ class BaseStrategy:
             (img, yolo_dets, hsv_dets) tuple
             Returns (None, [], []) if camera frame is None
         """
+        # Ensure camera is started before use
+        if self.camera._pipeline is None:
+            self.camera.start()
+        
         img, _ = self.camera.get_frames()
         if img is None:
             return None, [], []
@@ -966,6 +974,7 @@ if __name__ == "__main__":
     
     print("\nInitializing components...")
     camera = RealSenseCamera()
+    camera.start()  # Start camera pipeline before use
     yolo = YOLODetector()
     hsv = BlueBoundaryDetector()
     motor = Motor()
