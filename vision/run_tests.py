@@ -108,6 +108,11 @@ class TestRunner:
         self.log(msg)
         if success:
             self.log(f"Approach complete - final distance: {final_dist:.1f}in")
+            # Add forward movement to keep going after approach
+            time.sleep(0.2)  # Brief pause after approach stops
+            self.log(f"Moving forward 3in...")
+            self.motor.move(3)
+            self.log(f"Forward movement complete")
         return success
 
     def t6(self):
