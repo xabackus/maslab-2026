@@ -44,6 +44,64 @@ class TestRunner:
         print(f"  {msg}")
         self.status = msg
 
+    def _display_search_frame(self, img, dets, blues, turn_count, total_turned):
+        """Display frame during search with search status."""
+        if img is None:
+            return
+        
+        # Draw detections
+        disp = self.yolo.draw(img.copy())
+        disp = self.hsv.draw(disp)
+        
+        # Add search status overlay
+        cv2.rectangle(disp, (0, 0), (640, 60), (40, 40, 40), -1)
+        cv2.putText(disp, f"SEARCHING - Turn {turn_count} ({total_turned:.0f}deg)", (10, 25), 
+                   cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
+        cv2.putText(disp, f"Cans: {len([d for d in (dets or []) if d.is_can])} | Blue: {len(blues)}", (10, 50), 
+                   cv2.FONT_HERSHEY_SIMPLEX, 0.5, (200, 200, 200), 1)
+        
+        # Highlight any cans found
+        if dets:
+            for d in dets:
+                if d.is_can:
+                    x, y, w, h = d.bbox
+                    cv2.rectangle(disp, (x-3, y-3), (x+w+3, y+h+3), (0, 255, 255), 2)
+        
+        # Show frame
+        cv2.imshow('Tests', disp)
+        cv2.waitKey(1)  # Update display
+
+    def _show_can_found(self, img, dets, can):
+        """Display frame with found can highlighted."""
+        if img is None:
+            return
+        
+        # Draw detections
+        disp = self.yolo.draw(img.copy())
+        disp = self.hsv.draw(disp)
+        
+        # Highlight the found can
+        if can:
+            x, y, w, h = can.bbox
+            # Draw bright green rectangle around found can
+            cv2.rectangle(disp, (x-5, y-5), (x+w+5, y+h+5), (0, 255, 0), 4)
+            cv2.putText(disp, f"FOUND: {can.class_name} {can.confidence:.0%}", (x, y-10), 
+                       cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
+            # Draw center point
+            cv2.circle(disp, can.center, 8, (0, 255, 0), -1)
+            cv2.circle(disp, can.center, 8, (255, 255, 255), 2)
+        
+        # Add status overlay
+        cv2.rectangle(disp, (0, 0), (640, 60), (0, 150, 0), -1)
+        cv2.putText(disp, "CAN FOUND!", (10, 35), 
+                   cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2)
+        cv2.putText(disp, "Preparing to approach...", (10, 55), 
+                   cv2.FONT_HERSHEY_SIMPLEX, 0.5, (200, 255, 200), 1)
+        
+        # Show frame and keep it visible
+        cv2.imshow('Tests', disp)
+        cv2.waitKey(100)  # Brief display update
+
     def align_straight_line(self, target_detection=None, max_attempts=10, threshold_px=5):
         """Align robot perfectly straight towards can (straight line alignment).
         
@@ -364,7 +422,12 @@ class TestRunner:
                     dets = []
                 t = get_best_can(dets)
                 if t and t.confidence >= MIN_CONFIDENCE:
-                    self.log(f"Found {t.class_name}, approaching...")
+                    self.log(f"Found {t.class_name}!")
+                    # Show frame with can highlighted
+                    self._show_can_found(img, dets, t)
+                    # Wait a moment to see the can, then approach
+                    time.sleep(1.0)
+                    self.log("Approaching can...")
                     return self.t5()  # Automatically approach the can
             
             # Sharp turn search pattern: turn 90+ degrees, wait, check, repeat until can found
@@ -397,14 +460,22 @@ class TestRunner:
                 self.log("Waiting for robot to settle after turn...")
                 time.sleep(0.6)  # Wait for robot to stabilize in new angled position
                 
-                # Check for cans after turn and wait
-                img, dets, _ = self.frame()
+                # Check for cans after turn and wait - also display frame during search
+                img, dets, blues = self.frame()
                 if img is not None:
+                    # Display frame during search so user can see what robot sees
+                    self._display_search_frame(img, dets, blues, turn_count, total_turned)
+                    
                     if dets is None:
                         dets = []
                     t = get_best_can(dets)
                     if t and t.confidence >= MIN_CONFIDENCE:
-                        self.log(f"Found {t.class_name} after turn, approaching...")
+                        self.log(f"Found {t.class_name} after turn!")
+                        # Show frame with can highlighted
+                        self._show_can_found(img, dets, t)
+                        # Wait a moment to see the can, then approach
+                        time.sleep(2.0)  # Longer wait to see the found can
+                        self.log("Approaching can...")
                         return self.t5()  # Automatically approach the can
                 
                 # Alternate turn direction for next turn (creates back-and-forth scanning)
