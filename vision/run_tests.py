@@ -105,9 +105,14 @@ class TestRunner:
 
     def t4(self):
         print("\n=== [4] Motor Turn 90 ===")
-        # Ensure motors are stopped and power supply has recovered
+        # Ensure motors are stopped and power supply has fully recovered
+        # After ANY servo operation, we need extended recovery time
         self.motor.stop()
-        time.sleep(0.2)  # Recovery delay after any claw operations
+        time.sleep(0.8)  # Extended recovery delay - Raven board needs time after servo ops
+        # Force motor reinitialization to ensure clean state
+        print("  Reinitializing motors after servo operation...")
+        self.motor._raven = None  # Force reinit
+        time.sleep(0.3)
         self.log(f"Turned {self.motor.turn(90):.1f}deg")
 
     # Level 2: Integration
