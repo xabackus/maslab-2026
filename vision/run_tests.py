@@ -481,7 +481,7 @@ class TestRunner:
         # Phase 1: Fast initial forward movement (straight line, very fast)
         self.log("Phase 1: Fast forward movement (straight line)...")
         self.motor.stop()
-        time.sleep(0.2)
+        time.sleep(0.3)  # Longer pause before starting movement
         
         # Move forward quickly at higher speed using drive_forward_continuous
         # Reset encoders for distance tracking
@@ -513,40 +513,93 @@ class TestRunner:
             time.sleep(0.01)
         
         self.motor.stop()
-        time.sleep(0.3)
         
-        # Phase 2: Stop and check FOV for can
+        # Verify movement accuracy
+        final_left = abs(self.motor._raven.get_motor_encoder(self.motor._L))
+        final_right = abs(self.motor._raven.get_motor_encoder(self.motor._R))
+        final_avg = (final_left + final_right) / 2
+        actual_inches = final_avg / COUNTS_PER_INCH
+        encoder_diff = abs(final_right - final_left)
+        
+        self.log(f"Movement complete: {actual_inches:.1f}in (target: {target_inches}in) | Encoder diff: {encoder_diff:.0f}")
+        
+        # Longer pause for robot to fully settle after fast movement
+        time.sleep(0.8)  # Increased from 0.3s - robot needs time to settle
+        
+        # Phase 2: Stop and check FOV for can (with multiple frame verification)
         self.log("Phase 2: Stopped - scanning FOV for can...")
         self.motor.stop()
-        time.sleep(0.3)  # Let robot settle
+        time.sleep(0.5)  # Increased from 0.3s - let robot fully settle
         
-        # Check FOV for can
-        img, dets, blues = self.frame()
-        if img is None:
-            self.log("No frame after stop"); return False
+        # Get multiple frames to verify can detection (more accurate)
+        can_detections = []
+        for check_attempt in range(3):
+            img, dets, blues = self.frame()
+            if img is None:
+                self.log(f"  Check {check_attempt+1}/3: No frame"); 
+                time.sleep(0.2)
+                continue
+            
+            # Display frame
+            self._display_search_frame(img, dets or [], blues, check_attempt+1, actual_inches)
+            
+            # Look for can in FOV
+            if not dets:
+                dets = []
+            
+            t = get_best_can(dets)
+            if t and t.confidence >= MIN_CONFIDENCE:
+                can_detections.append(t)
+                self.log(f"  Check {check_attempt+1}/3: Found {t.class_name} (conf: {t.confidence:.0%})")
+            else:
+                self.log(f"  Check {check_attempt+1}/3: No can detected")
+            
+            time.sleep(0.3)  # Pause between checks
         
-        # Display frame
-        self._display_search_frame(img, dets or [], blues, 0, 0)
-        
-        # Look for can in FOV
-        if not dets:
-            dets = []
-        
-        t = get_best_can(dets)
-        if not t or t.confidence < MIN_CONFIDENCE:
-            self.log("No can found in FOV after fast movement")
+        # Verify we consistently found a can
+        if not can_detections:
+            self.log("No can found in FOV after fast movement (checked 3 times)")
             return False
         
-        self.log(f"Found {t.class_name} in FOV!")
-        self._show_can_found(img, dets, t)
-        time.sleep(1.5)
+        # Use the can with highest confidence from all detections
+        t = max(can_detections, key=lambda d: d.confidence)
+        self.log(f"Found {t.class_name} in FOV! (best of {len(can_detections)} detections, conf: {t.confidence:.0%})")
+        
+        # Get final frame and show can found
+        img, dets, blues = self.frame()
+        if img is not None:
+            self._show_can_found(img, dets, t)
+        
+        # Longer pause before approach to ensure everything is settled
+        time.sleep(2.0)  # Increased from 1.5s - more time to verify and prepare
         
         # Phase 3: Approach the can directly (t5 handles alignment internally)
         self.log("Phase 3: Approaching can...")
+        
+        # Verify can is still visible before approach
+        img, dets, _ = self.frame()
+        if img is None:
+            self.log("No frame before approach"); return False
+        
+        # Re-check can is still there
+        approach_can = None
+        if dets:
+            for d in dets:
+                if d.is_can and (not approach_can or d.confidence > approach_can.confidence):
+                    approach_can = d
+        
+        if not approach_can or approach_can.confidence < MIN_CONFIDENCE:
+            self.log("Can disappeared before approach - aborting")
+            return False
+        
+        self.log(f"Can verified before approach: {approach_can.class_name} (conf: {approach_can.confidence:.0%})")
+        time.sleep(0.5)  # Final pause before approach
+        
         # Reset encoders before approach to ensure clean baseline
         self.motor._init()
         self.motor._raven.set_motor_encoder(self.motor._L, 0)
         self.motor._raven.set_motor_encoder(self.motor._R, 0)
+        
         # Call approach directly - it will handle alignment and approach
         return self.t5()
 
