@@ -315,7 +315,7 @@ class TestRunner:
         DRIVE_SPEED = 20
         MIN_DRIVE_SPEED = 12
         offset_inches = 1.3
-        CENTER_TOLERANCE_PX = 30
+        # CENTER_TOLERANCE_PX is imported from config (line 6)
         
         last_distance = None
         last_was_centered = False
