@@ -236,6 +236,9 @@ class BaseStrategy:
         self.motor._raven = None
         reinit_delay = MOTOR_REINIT_BACKWARD_DELAY if is_backward else MOTOR_REINIT_DELAY
         time.sleep(reinit_delay)
+        
+        if is_backward:
+            time.sleep(0.2)
     
     def _is_claw_available(self):
         """Check if claw hardware is available."""
@@ -399,12 +402,12 @@ class FindFirstCanStrategy(BaseStrategy):
             cv2.destroyWindow('First Can Search - LIDAR')
         
         if self.first_can_color is None:
-            return {'success': False, 'reason': 'No can found after maximum search attempts'}
+            return {'success': False, 'reason': 'No can found after maximum search attempts', 'can_color': None}
         
         img, dets, blues = self._get_frame()
         can = get_best_can(dets) if img is not None else None
         if can is None:
-            return {'success': False, 'reason': 'Lost can detection before approach'}
+            return {'success': False, 'reason': 'Lost can detection before approach', 'can_color': self.first_can_color}
         
         if hasattr(can, 'depth_m') and can.depth_m > 0:
             depth_cm = can.depth_m * 100
@@ -455,15 +458,20 @@ class FindMatchingCansStrategy(BaseStrategy):
         if self.cans_grabbed == 0:
             self._prepare_motor_after_servo(is_backward=True)
             
-            try:
-                self.motor.move(-SEARCH_BACKUP_DISTANCE)
-            except RuntimeError as e:
-                if "stuck" in str(e).lower():
-                    print(f"[WARNING] Motors stuck on initial backup, retrying after extended delay...")
-                    self.motor.stop()
-                    self.motor._raven = None
-                    time.sleep(1.0)
+            max_retries = 2
+            for retry in range(max_retries):
+                try:
                     self.motor.move(-SEARCH_BACKUP_DISTANCE)
+                    break
+                except RuntimeError as e:
+                    if "stuck" in str(e).lower() and retry < max_retries - 1:
+                        print(f"[WARNING] Motors stuck on initial backup, retrying ({retry+1}/{max_retries})...")
+                        self.motor.stop()
+                        self.motor._raven = None
+                        time.sleep(1.5)
+                        continue
+                    else:
+                        raise
             
             time.sleep(TURN_SETTLE_DELAY)
         
@@ -504,15 +512,20 @@ class FindMatchingCansStrategy(BaseStrategy):
                     if self.cans_grabbed < self.target_count:
                         self._prepare_motor_after_servo(is_backward=True)
                         
-                        try:
-                            self.motor.move(-MULTI_CAN_BACKUP_DISTANCE_INCHES)
-                        except RuntimeError as e:
-                            if "stuck" in str(e).lower():
-                                print(f"[WARNING] Motors stuck, retrying after extended delay...")
-                                self.motor.stop()
-                                self.motor._raven = None
-                                time.sleep(1.0)
+                        max_retries = 2
+                        for retry in range(max_retries):
+                            try:
                                 self.motor.move(-MULTI_CAN_BACKUP_DISTANCE_INCHES)
+                                break
+                            except RuntimeError as e:
+                                if "stuck" in str(e).lower() and retry < max_retries - 1:
+                                    print(f"[WARNING] Motors stuck, retrying ({retry+1}/{max_retries})...")
+                                    self.motor.stop()
+                                    self.motor._raven = None
+                                    time.sleep(1.5)
+                                    continue
+                                else:
+                                    raise
                         
                         matching_can = None
                         for _ in range(MULTI_CAN_SEARCH_TURNS):
@@ -586,10 +599,18 @@ class TwoCanStrategy(BaseStrategy):
                 'success': False,
                 'phase': 'find_first',
                 'error': result,
-                'cans_collected': 0
+                'cans_collected': 0,
+                'can_color': result.get('can_color', None)
             }
         
-        first_can_color = result['can_color']
+        first_can_color = result.get('can_color')
+        if first_can_color is None:
+            return {
+                'success': False,
+                'phase': 'find_first',
+                'error': 'Can color not found in result',
+                'cans_collected': 0
+            }
         results['first_can'] = result
         
         find_matching = FindMatchingCansStrategy(
@@ -645,10 +666,18 @@ class ThreeCanStrategy(BaseStrategy):
                 'success': False,
                 'phase': 'find_first',
                 'error': result,
-                'cans_collected': 0
+                'cans_collected': 0,
+                'can_color': result.get('can_color', None)
             }
         
-        first_can_color = result['can_color']
+        first_can_color = result.get('can_color')
+        if first_can_color is None:
+            return {
+                'success': False,
+                'phase': 'find_first',
+                'error': 'Can color not found in result',
+                'cans_collected': 0
+            }
         results['first_can'] = result
         
         if self.target_count > 0:
