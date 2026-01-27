@@ -370,6 +370,7 @@ class TestRunner:
     def t8(self):
         print("\n=== [8] Search Mode ===")
         self.abort = False
+        
         # Ensure we have fresh frames before starting
         print("Getting initial frame...")
         img = None
@@ -382,113 +383,141 @@ class TestRunner:
         if img is None:
             self.log("Failed to get camera frames"); return False
         
-        for i in range(10):
-            if self.abort: return False
-            self.log(f"Search {i+1}/10")
-            # Get fresh frame for each iteration
-            img, dets, blues = self.frame()
-            if img is None:
-                self.log("No frame"); 
-                time.sleep(0.2)
-                continue
-            if dets is None: 
-                dets = []
-            
-            # Check blue safety first
-            safe, _ = self.blue_safe(blues)
-            if not safe: 
-                self.motor.stop()
-                time.sleep(0.2)
-                self.motor.move(-6)
-                time.sleep(0.2)
-                self.motor.stop()
-                time.sleep(0.1)
-                self.motor.turn(90)
-                continue
-            
-            # Search forward - move forward a longer distance to cover more ground
-            # Do this BEFORE checking for cans, so we actually explore
-            self.motor.stop()
-            time.sleep(0.2)
-            self.log("Search forward...")
-            self.motor.move(18); time.sleep(0.2)
-            self.motor.stop()
-            time.sleep(0.1)
-            
-            # Check for cans after moving forward
-            img, dets, _ = self.frame()
-            if img is not None:
-                if dets is None:
-                    dets = []
+        # Phase 1: Fast initial forward movement
+        self.log("Phase 1: Fast initial forward movement...")
+        self.motor.stop()
+        time.sleep(0.2)
+        
+        # Move forward quickly - longer distance to cover ground fast
+        self.log("Moving forward quickly (24 inches)...")
+        self.motor.move(24)  # Longer initial movement
+        self.motor.stop()
+        time.sleep(0.3)
+        
+        # Phase 2: Stop and search around environment
+        self.log("Phase 2: Stopping and searching around environment...")
+        self.motor.stop()
+        time.sleep(0.2)
+        
+        # Check for cans immediately after fast movement
+        img, dets, blues = self.frame()
+        if img is not None:
+            self._display_search_frame(img, dets or [], blues, 0, 0)
+            if dets:
                 t = get_best_can(dets)
                 if t and t.confidence >= MIN_CONFIDENCE:
-                    self.log(f"Found {t.class_name}!")
-                    # Show frame with can highlighted
+                    self.log(f"Found {t.class_name} after fast movement!")
                     self._show_can_found(img, dets, t)
-                    # Wait a moment to see the can, then approach
-                    time.sleep(1.0)
+                    time.sleep(2.0)
                     self.log("Approaching can...")
-                    return self.t5()  # Automatically approach the can
+                    return self.t5()
+        
+        # Search around: turn and look in different directions
+        self.log("Searching around: turning to scan environment...")
+        turn_angle = 90
+        turn_direction = 1
+        search_turns = 0
+        max_search_turns = 8
+        
+        while search_turns < max_search_turns:
+            if self.abort:
+                return False
             
-            # Sharp turn search pattern: turn 90+ degrees, wait, check, repeat until can found
-            # This creates a rotating search pattern - robot turns sharply and checks each direction
-            self.log("Starting sharp turn search pattern...")
-            turn_angle = 100  # Sharp 100+ degree turns (increased to ensure we get at least 90)
-            total_turned = 0
-            max_total_turn = 360  # Don't turn more than full circle
-            turn_count = 0
-            max_turns = 8  # Maximum number of turns per forward movement
-            turn_direction = 1  # Alternate: 1 = CCW, -1 = CW
+            # Perform sharp turn to look around
+            current_turn = turn_angle * turn_direction
+            self.log(f"Search turn {search_turns+1}: {current_turn}deg")
+            self.motor.turn(current_turn)
+            time.sleep(0.5)  # Wait for turn to settle
             
-            while turn_count < max_turns and total_turned < max_total_turn:
-                if self.abort:
-                    return False
+            # Check for cans after turn
+            img, dets, blues = self.frame()
+            if img is not None:
+                self._display_search_frame(img, dets or [], blues, search_turns+1, abs(current_turn) * (search_turns+1))
                 
-                # Stop and ensure motors are ready
-                self.motor.stop()
-                time.sleep(0.2)
-                
-                # Perform sharp turn (90+ degrees) - alternate direction for better coverage
-                current_turn = turn_angle * turn_direction
-                self.log(f"Sharp turn {turn_count+1}: {current_turn}deg (total: {total_turned}deg)")
-                actual_turn = self.motor.turn(current_turn)
-                total_turned += abs(actual_turn)
-                turn_count += 1
-                
-                # Wait a little for robot to settle after turn (important for angled/tilted position)
-                # Robot needs time to stabilize in its new angled orientation
-                self.log("Waiting for robot to settle after turn...")
-                time.sleep(0.6)  # Wait for robot to stabilize in new angled position
-                
-                # Check for cans after turn and wait - also display frame during search
-                img, dets, blues = self.frame()
-                if img is not None:
-                    # Display frame during search so user can see what robot sees
-                    self._display_search_frame(img, dets, blues, turn_count, total_turned)
-                    
-                    if dets is None:
-                        dets = []
+                if dets:
                     t = get_best_can(dets)
                     if t and t.confidence >= MIN_CONFIDENCE:
-                        self.log(f"Found {t.class_name} after turn!")
-                        # Show frame with can highlighted
+                        self.log(f"Found {t.class_name} during search!")
                         self._show_can_found(img, dets, t)
-                        # Wait a moment to see the can, then approach
-                        time.sleep(2.0)  # Longer wait to see the found can
+                        time.sleep(2.0)
                         self.log("Approaching can...")
-                        return self.t5()  # Automatically approach the can
-                
-                # Alternate turn direction for next turn (creates back-and-forth scanning)
-                # This helps cover area more efficiently
-                turn_direction *= -1
-                
-                # Optionally increase turn angle slightly for spiral effect
-                if turn_count % 4 == 0:
-                    turn_angle = min(120, turn_angle + 5)  # Gradually increase up to 120 degrees
+                        return self.t5()
             
-            # Completed search pattern without finding can
-            self.log(f"Completed {turn_count} turns ({total_turned}deg total) without finding can")
-        self.log("Not found"); return False
+            # Alternate direction
+            turn_direction *= -1
+            search_turns += 1
+        
+        # Phase 3: Continue forward while checking frames until can detected
+        self.log("Phase 3: Continuing forward while monitoring frames...")
+        self.motor.stop()
+        time.sleep(0.2)
+        
+        # Reset to forward direction
+        if search_turns > 0:
+            # Turn back to roughly forward
+            self.motor.turn(-turn_angle * turn_direction)
+            time.sleep(0.3)
+        
+        # Continuous forward movement with frame checking
+        forward_distance_per_check = 6  # Move 6 inches at a time
+        max_forward_checks = 20  # Maximum forward movement attempts
+        check_count = 0
+        
+        while check_count < max_forward_checks:
+            if self.abort:
+                return False
+            
+            # Check blue safety before moving
+            img, dets, blues = self.frame()
+            if img is not None:
+                safe, _ = self.blue_safe(blues)
+                if not safe:
+                    self.log("Blue boundary detected, avoiding...")
+                    self.motor.stop()
+                    time.sleep(0.2)
+                    self.motor.move(-6)
+                    time.sleep(0.2)
+                    self.motor.turn(90)
+                    continue
+                
+                # Display frame during forward movement
+                self._display_search_frame(img, dets or [], blues, check_count, 0)
+                
+                # Check for cans BEFORE moving
+                if dets:
+                    t = get_best_can(dets)
+                    if t and t.confidence >= MIN_CONFIDENCE:
+                        self.log(f"Found {t.class_name} during forward movement!")
+                        self.motor.stop()  # Stop immediately
+                        self._show_can_found(img, dets, t)
+                        time.sleep(2.0)
+                        self.log("Approaching can...")
+                        return self.t5()
+            
+            # Move forward a short distance
+            self.log(f"Moving forward {forward_distance_per_check}in (check {check_count+1}/{max_forward_checks})...")
+            self.motor.move(forward_distance_per_check)
+            self.motor.stop()
+            time.sleep(0.2)
+            
+            # Check for cans AFTER moving
+            img, dets, blues = self.frame()
+            if img is not None:
+                self._display_search_frame(img, dets or [], blues, check_count+1, 0)
+                
+                if dets:
+                    t = get_best_can(dets)
+                    if t and t.confidence >= MIN_CONFIDENCE:
+                        self.log(f"Found {t.class_name} after forward movement!")
+                        self._show_can_found(img, dets, t)
+                        time.sleep(2.0)
+                        self.log("Approaching can...")
+                        return self.t5()
+            
+            check_count += 1
+        
+        self.log("Search complete - no can found")
+        return False
 
     def t9(self):
         print("\n=== [9] Find Zone ===")
