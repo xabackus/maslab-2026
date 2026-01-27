@@ -83,25 +83,30 @@ class TestRunner:
                 self.log(f"Aligned! Can offset: {x_offset:.0f}px")
                 return True
             
-            # Calculate turn angle - use more aggressive KP for better centering
+            # Calculate turn angle - use MUCH more aggressive KP for better centering
             # Convert pixel offset to turn angle
             # Camera FOV ~60 degrees, 640px width
             # More aggressive: use higher multiplier for faster convergence
             pixel_to_angle_ratio = 60.0 / FRAME_WIDTH  # ~0.094 degrees per pixel
             
-            # Adaptive KP: larger offset = more aggressive turn
+            # Adaptive KP: larger offset = MUCH more aggressive turn
+            # Increased multipliers to ensure significant turns
             if abs(x_offset) > 50:
-                # Far off center - use larger turn
-                turn_kp = 0.8
+                # Far off center - use very large turn
+                turn_kp = 2.0  # Much more aggressive
+            elif abs(x_offset) > 30:
+                # Medium-large offset - large turn
+                turn_kp = 1.5
             elif abs(x_offset) > 20:
-                # Medium offset - moderate turn
-                turn_kp = 0.5
+                # Medium offset - moderate-large turn
+                turn_kp = 1.2
             else:
-                # Close to center - fine adjustment
-                turn_kp = 0.3
+                # Close to center - still use significant turn
+                turn_kp = 0.8
             
             turn_angle = x_offset * pixel_to_angle_ratio * turn_kp
-            turn_angle = max(-8, min(8, turn_angle))  # Limit to ±8 degrees per adjustment
+            # Increased limit to allow larger turns for better alignment
+            turn_angle = max(-25, min(25, turn_angle))  # Limit to ±25 degrees per adjustment
             
             self.log(f"Align attempt {attempt+1}: {turn_angle:.1f}deg (offset: {x_offset:.0f}px)")
             self.motor.turn(turn_angle)
@@ -345,7 +350,7 @@ class TestRunner:
             # Sharp turn search pattern: turn 90+ degrees, wait, check, repeat until can found
             # This creates a rotating search pattern - robot turns sharply and checks each direction
             self.log("Starting sharp turn search pattern...")
-            turn_angle = 90  # Sharp 90 degree turns
+            turn_angle = 100  # Sharp 100+ degree turns (increased to ensure we get at least 90)
             total_turned = 0
             max_total_turn = 360  # Don't turn more than full circle
             turn_count = 0
@@ -388,7 +393,7 @@ class TestRunner:
                 
                 # Optionally increase turn angle slightly for spiral effect
                 if turn_count % 4 == 0:
-                    turn_angle = min(110, turn_angle + 5)  # Gradually increase up to 110 degrees
+                    turn_angle = min(120, turn_angle + 5)  # Gradually increase up to 120 degrees
             
             # Completed search pattern without finding can
             self.log(f"Completed {turn_count} turns ({total_turned}deg total) without finding can")
