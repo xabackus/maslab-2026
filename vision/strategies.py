@@ -24,9 +24,6 @@ from motor import Motor
 from claw import Claw
 from utils import blue_blocks_path, get_best_can, approach_can_iterative, get_horizontal_distance
 
-# ============================================================================
-# CONSTANTS
-# ============================================================================
 
 FRAME_WIDTH = 640
 FRAME_HEIGHT = 480
@@ -89,7 +86,6 @@ BLUE_SAFETY_DISTANCE_M = (ROBOT_LENGTH_CM + BLUE_CROSSING_MARGIN_CM + BLUE_TAPE_
 MOTOR_STOP_BEFORE_CLAW_DELAY = 0.2
 CLAW_OPEN_RECOVERY_DELAY = 0.8
 CLAW_CLOSE_RECOVERY_DELAY = 0.5
-CLAW_GRAB_TOTAL_DELAY = 1.3
 CLAW_GRAB_ADDITIONAL_RECOVERY = 0.5
 
 MOTOR_RECOVERY_AFTER_SERVO_DELAY = 0.5
@@ -97,22 +93,19 @@ MOTOR_RECOVERY_AFTER_SERVO_BACKWARD_DELAY = 0.8
 MOTOR_REINIT_DELAY = 0.2
 MOTOR_REINIT_BACKWARD_DELAY = 0.3
 
-MOTOR_STARTUP_DELAY = 0.3
-MOTOR_STARTUP_MOVEMENT_DELAY = 0.4
-
 FRAME_PROCESS_DELAY = 0.1
 TURN_SETTLE_DELAY = 0.3
 MOTOR_STOP_DELAY = 0.2
 
 APPROACH_PATH_MARGIN_INCHES = 2.0
 
-SEARCH_FORWARD_SPEED = 20  # Speed for continuous forward movement
-SEARCH_TURN_ANGLE = 30  # Reduced from 45 - smaller turns
-SEARCH_MOVE_DISTANCE = 6  # Small forward increments during continuous search
+SEARCH_FORWARD_SPEED = 20
+SEARCH_TURN_ANGLE = 30
+SEARCH_MOVE_DISTANCE = 6
 SEARCH_BACKUP_DISTANCE = 12
 MAX_SEARCH_ATTEMPTS = 20
-SEARCH_FORWARD_BEFORE_TURN = 20  # Move forward MANY times before turning (rarely turn)
-SEARCH_CONTINUOUS_FORWARD_TIME = 2.0  # Move forward continuously for N seconds before checking
+SEARCH_FORWARD_BEFORE_TURN = 20
+SEARCH_CONTINUOUS_FORWARD_TIME = 2.0
 
 MULTI_CAN_BACKUP_DISTANCE_INCHES = 18
 MULTI_CAN_SEARCH_TURN_ANGLE = 30
@@ -124,25 +117,10 @@ ZONE_SEARCH_TURNS = 12
 ZONE_TURN_ANGLE = 30
 
 
-# ============================================================================
-# BLUE BOUNDARY GUARD
-# ============================================================================
-
 class BlueBoundaryGuard:
-    """Monitor and enforce blue boundary safety limits.
-    
-    Continuously tracks the nearest blue boundary point and prevents
-    robot from getting too close. Used by all strategies that move forward.
-    """
+    """Monitor and enforce blue boundary safety limits."""
     
     def __init__(self, camera, hsv_detector, safety_distance_m=None):
-        """Initialize blue boundary guard.
-        
-        Args:
-            camera: RealSenseCamera object
-            hsv_detector: BlueBoundaryDetector object
-            safety_distance_m: Safety distance in meters (defaults to BLUE_SAFETY_DISTANCE_M)
-        """
         self.camera = camera
         self.hsv = hsv_detector
         self.safety_distance_m = safety_distance_m or BLUE_SAFETY_DISTANCE_M
@@ -151,7 +129,6 @@ class BlueBoundaryGuard:
         
     def update(self):
         """Update blue boundary detection and tracking."""
-        # Ensure camera is started before use
         if self.camera._pipeline is None:
             self.camera.start()
         
@@ -173,11 +150,7 @@ class BlueBoundaryGuard:
             self.nearest_blue_pixel = nearest_blue.center
     
     def is_safe_to_advance(self):
-        """Check if safe to move forward.
-        
-        Returns:
-            True if safe to advance, False if too close to blue boundary
-        """
+        """Check if safe to move forward."""
         self.update()
         if self.nearest_blue_distance == float('inf'):
             return True
@@ -185,27 +158,10 @@ class BlueBoundaryGuard:
     
 
 
-# ============================================================================
-# BASE STRATEGY
-# ============================================================================
-
 class BaseStrategy:
-    """Base class for all autonomous strategies.
-    
-    Provides common functionality: state management, pause/resume, error handling.
-    Subclasses must implement _execute() method.
-    """
+    """Base class for all autonomous strategies."""
     
     def __init__(self, camera, motor, claw, yolo, hsv):
-        """Initialize base strategy.
-        
-        Args:
-            camera: RealSenseCamera object
-            motor: Motor object
-            claw: Claw object
-            yolo: YOLODetector object
-            hsv: BlueBoundaryDetector object
-        """
         self.camera = camera
         self.motor = motor
         self.claw = claw
@@ -216,11 +172,7 @@ class BaseStrategy:
         self.result = None
         
     def run(self) -> Tuple[bool, Dict]:
-        """Execute the strategy.
-        
-        Returns:
-            (success: bool, result: dict)
-        """
+        """Execute the strategy."""
         self.state = 'running'
         result = self._execute()
         self.state = 'completed'
@@ -228,37 +180,24 @@ class BaseStrategy:
         return True, result
     
     def _execute(self) -> Dict:
-        """Execute the strategy logic. Override in subclasses.
-        
-        Returns:
-            Dictionary with strategy results
-        """
+        """Execute the strategy logic. Override in subclasses."""
         raise NotImplementedError("Subclasses must implement _execute()")
     
     def pause(self):
-        """Pause strategy execution."""
         if self.state == 'running':
             self.motor.stop()
             self.state = 'paused'
     
     def resume(self):
-        """Resume paused strategy."""
         if self.state == 'paused':
             self.state = 'running'
     
     def stop(self):
-        """Stop strategy execution."""
         self.motor.stop()
         self.state = 'idle'
     
     def _get_frame(self):
-        """Get frame with detections. Common helper for all strategies.
-        
-        Returns:
-            (img, yolo_dets, hsv_dets) tuple
-            Returns (None, [], []) if camera frame is None
-        """
-        # Ensure camera is started before use
+        """Get frame with detections."""
         if self.camera._pipeline is None:
             self.camera.start()
         
@@ -270,16 +209,7 @@ class BaseStrategy:
         return img, yolo_dets, hsv_dets
     
     def _check_path_clear(self, blues, target, margin_inches=None):
-        """Check if path to target is clear using blue_blocks_path.
-        
-        Args:
-            blues: List of blue boundary detections
-            target: Target detection (can or zone)
-            margin_inches: Additional margin (default: APPROACH_PATH_MARGIN_INCHES)
-        
-        Returns:
-            (clear: bool, reason: str)
-        """
+        """Check if path to target is clear using blue_blocks_path."""
         if not target:
             return False, "No target"
         
@@ -308,11 +238,7 @@ class BaseStrategy:
         time.sleep(reinit_delay)
     
     def _is_claw_available(self):
-        """Check if claw hardware is available.
-        
-        Returns:
-            True if claw can be initialized, False otherwise
-        """
+        """Check if claw hardware is available."""
         try:
             if self.claw._raven is None:
                 self.claw._init()
@@ -321,10 +247,7 @@ class BaseStrategy:
             return False
     
     def _grab_can_with_recovery(self):
-        """Grab can with proper voltage recovery delays.
-        
-        If claw is not available, waits for synchronization time without operating claw.
-        """
+        """Grab can with proper voltage recovery delays."""
         self.motor.stop()
         time.sleep(MOTOR_STOP_BEFORE_CLAW_DELAY)
         
@@ -332,9 +255,7 @@ class BaseStrategy:
             self.claw.grab()
             time.sleep(CLAW_GRAB_ADDITIONAL_RECOVERY)
         else:
-            # Claw not available - wait for synchronization time
-            # grab() = open() + 0.5s + close() + 0.8s = ~1.3s total
-            time.sleep(CLAW_GRAB_TOTAL_DELAY + CLAW_GRAB_ADDITIONAL_RECOVERY)
+            time.sleep(1.8)
     
     def _handle_blue_boundary(self):
         """Back up and turn away from blue boundary."""
@@ -354,33 +275,14 @@ class BaseStrategy:
         return self._get_frame()
 
 
-# ============================================================================
-# FIND FIRST CAN STRATEGY
-# ============================================================================
-
 class FindFirstCanStrategy(BaseStrategy):
-    """Find and grab the first can encountered.
-    
-    Behavior:
-    - Continuously moves forward while scanning for cans
-    - Checks blue boundary before advancing (doesn't cross)
-    - When can detected, approaches and grabs it
-    - Tracks can color for future matching
-    - Synchronizes after claw closes (waits for grab confirmation)
-    
-    Returns:
-        {
-            'success': bool,
-            'can_color': str,  # e.g., 'red', 'green', 'yellow'
-            'final_distance': float  # Final distance to can (inches)
-        }
-    """
+    """Find and grab the first can encountered."""
     
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.first_can_color = None
         self.blue_guard = BlueBoundaryGuard(self.camera, self.hsv)
-        self.show_display = True  # Show LIDAR display window
+        self.show_display = True
         if self.show_display:
             cv2.namedWindow('First Can Search - LIDAR', cv2.WINDOW_NORMAL)
         
@@ -390,8 +292,6 @@ class FindFirstCanStrategy(BaseStrategy):
             return None
         
         h, w = display.shape[:2]
-        
-        # Draw LIDAR info for cans
         cans = [d for d in dets if d.is_can]
         if cans:
             best_can = get_best_can(dets)
@@ -402,7 +302,6 @@ class FindFirstCanStrategy(BaseStrategy):
                     horiz_cm = get_horizontal_distance(depth_cm)
                     horiz_in = horiz_cm / 2.54
                     
-                    # Draw info box
                     cv2.rectangle(display, (0, h - 100), (w, h), (30, 30, 30), -1)
                     cv2.putText(display, f"CAN DETECTED: {best_can.class_name}", (10, h-75), 
                                cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
@@ -411,7 +310,6 @@ class FindFirstCanStrategy(BaseStrategy):
                     cv2.putText(display, f"Confidence: {best_can.confidence:.0%}", (10, h-25), 
                                cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
         
-        # Draw status
         cv2.rectangle(display, (0, 0), (w, 30), (40, 40, 40), -1)
         cv2.putText(display, f"SEARCHING FOR FIRST CAN | Cans: {len(cans)} | Blue: {len(blues)}", 
                    (10, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
@@ -419,14 +317,10 @@ class FindFirstCanStrategy(BaseStrategy):
         return display
     
     def _execute(self) -> Dict:
-        """Execute find first can strategy.
-        
-        Strategy: Move forward continuously, check for cans every frame.
-        Only turn rarely (every 20 forward movements) if no can found.
-        """
+        """Execute find first can strategy."""
         search_loops = 0
-        max_search_loops = 500  # Increased since we're moving forward continuously
-        forward_count = 0  # Track forward movements before turning
+        max_search_loops = 500
+        forward_count = 0
         
         print("[SEARCH] Starting first can search - moving forward continuously, turning rarely...")
         
@@ -435,7 +329,7 @@ class FindFirstCanStrategy(BaseStrategy):
             
             if not self.blue_guard.is_safe_to_advance():
                 self._handle_blue_boundary()
-                forward_count = 0  # Reset after handling boundary
+                forward_count = 0
                 continue
             
             img, dets, blues = self._get_frame()
@@ -443,13 +337,11 @@ class FindFirstCanStrategy(BaseStrategy):
                 time.sleep(FRAME_PROCESS_DELAY)
                 continue
             
-            # Display LIDAR info
             if self.show_display and img is not None:
                 display = self.yolo.draw(img.copy())
                 display = self.hsv.draw(display)
                 display = self._draw_lidar_info(display, dets, blues)
                 
-                # Add depth visualization
                 depth_img = self.camera.depth_image
                 if depth_img is not None and depth_img.max() > 0:
                     dv = cv2.applyColorMap(cv2.convertScaleAbs(depth_img, alpha=0.03), cv2.COLORMAP_JET)
@@ -459,7 +351,6 @@ class FindFirstCanStrategy(BaseStrategy):
                 cv2.imshow('First Can Search - LIDAR', display)
                 cv2.waitKey(1)
             
-            # Log depth/LIDAR info for detected objects
             cans = [d for d in dets if d.is_can]
             if cans:
                 best_can = get_best_can(dets)
@@ -473,23 +364,19 @@ class FindFirstCanStrategy(BaseStrategy):
                 clear, _ = self._check_path_clear(blues, can, APPROACH_PATH_MARGIN_INCHES)
                 if clear:
                     self.first_can_color = can.class_name.replace('_can', '')
-                    self.motor.stop()  # Stop forward movement when can found
+                    self.motor.stop()
                     print(f"[SEARCH] Can found! Color: {self.first_can_color}")
                     break
             
-            # PRIORITY: Move forward continuously, only turn rarely
             if forward_count < SEARCH_FORWARD_BEFORE_TURN:
-                # Move forward continuously - this is the main behavior
                 self.motor.drive_forward_continuous(SEARCH_FORWARD_SPEED, 0)
                 forward_count += 1
                 time.sleep(FRAME_PROCESS_DELAY)
             else:
-                # Only after moving forward MANY times (20), do a quick scan
                 print(f"[SEARCH] Moved forward {forward_count} times, doing quick scan...")
                 self.motor.stop()
                 forward_count = 0
                 
-                # Quick scan: turn left 30°, check, turn right 30°, check, return to center
                 for angle in [SEARCH_TURN_ANGLE, -SEARCH_TURN_ANGLE]:
                     img, dets, blues = self._search_pattern_turn(angle)
                     can = get_best_can(dets) if img is not None else None
@@ -503,9 +390,8 @@ class FindFirstCanStrategy(BaseStrategy):
                     if self.first_can_color:
                         break
                 
-                # Return to forward direction
                 if not self.first_can_color:
-                    self.motor.turn(-SEARCH_TURN_ANGLE)  # Return to forward (net 0°)
+                    self.motor.turn(-SEARCH_TURN_ANGLE)
                     time.sleep(TURN_SETTLE_DELAY)
                     print("[SEARCH] Scan complete, resuming forward movement...")
         
@@ -515,13 +401,11 @@ class FindFirstCanStrategy(BaseStrategy):
         if self.first_can_color is None:
             return {'success': False, 'reason': 'No can found after maximum search attempts'}
         
-        # Re-acquire can detection for approach
         img, dets, blues = self._get_frame()
         can = get_best_can(dets) if img is not None else None
         if can is None:
             return {'success': False, 'reason': 'Lost can detection before approach'}
         
-        # Log initial depth/LIDAR reading
         if hasattr(can, 'depth_m') and can.depth_m > 0:
             depth_cm = can.depth_m * 100
             horiz_cm = get_horizontal_distance(depth_cm)
@@ -556,39 +440,10 @@ class FindFirstCanStrategy(BaseStrategy):
         }
 
 
-# ============================================================================
-# FIND MATCHING CANS STRATEGY
-# ============================================================================
-
 class FindMatchingCansStrategy(BaseStrategy):
-    """Find and grab cans matching a target color.
-    
-    Behavior:
-    - Moves back from current position to get better view
-    - Searches for cans matching target_color
-    - Approaches and grabs each matching can found
-    - Continues until target_count cans are grabbed
-    
-    Args:
-        target_color: Color to match (e.g., 'red', 'green', 'yellow')
-        target_count: Number of matching cans to find (default: 2)
-    
-    Returns:
-        {
-            'success': bool,
-            'cans_grabbed': int,
-            'target_color': str,
-            'target_count': int
-        }
-    """
+    """Find and grab cans matching a target color."""
     
     def __init__(self, target_color, target_count=2, *args, **kwargs):
-        """Initialize find matching cans strategy.
-        
-        Args:
-            target_color: Color to match (e.g., 'red', 'green', 'yellow')
-            target_count: Number of matching cans to find
-        """
         super().__init__(*args, **kwargs)
         self.target_color = target_color
         self.target_count = target_count
@@ -598,9 +453,18 @@ class FindMatchingCansStrategy(BaseStrategy):
     def _execute(self) -> Dict:
         """Execute find matching cans strategy."""
         if self.cans_grabbed == 0:
-            self.motor.stop()
-            time.sleep(MOTOR_STOP_DELAY)
-            self.motor.move(-SEARCH_BACKUP_DISTANCE)
+            self._prepare_motor_after_servo(is_backward=True)
+            
+            try:
+                self.motor.move(-SEARCH_BACKUP_DISTANCE)
+            except RuntimeError as e:
+                if "stuck" in str(e).lower():
+                    print(f"[WARNING] Motors stuck on initial backup, retrying after extended delay...")
+                    self.motor.stop()
+                    self.motor._raven = None
+                    time.sleep(1.0)
+                    self.motor.move(-SEARCH_BACKUP_DISTANCE)
+            
             time.sleep(TURN_SETTLE_DELAY)
         
         search_attempts = 0
@@ -639,8 +503,16 @@ class FindMatchingCansStrategy(BaseStrategy):
                     
                     if self.cans_grabbed < self.target_count:
                         self._prepare_motor_after_servo(is_backward=True)
-                        self.motor.move(-MULTI_CAN_BACKUP_DISTANCE_INCHES)
-                        time.sleep(MOTOR_RECOVERY_AFTER_SERVO_BACKWARD_DELAY)
+                        
+                        try:
+                            self.motor.move(-MULTI_CAN_BACKUP_DISTANCE_INCHES)
+                        except RuntimeError as e:
+                            if "stuck" in str(e).lower():
+                                print(f"[WARNING] Motors stuck, retrying after extended delay...")
+                                self.motor.stop()
+                                self.motor._raven = None
+                                time.sleep(1.0)
+                                self.motor.move(-MULTI_CAN_BACKUP_DISTANCE_INCHES)
                         
                         matching_can = None
                         for _ in range(MULTI_CAN_SEARCH_TURNS):
@@ -664,12 +536,10 @@ class FindMatchingCansStrategy(BaseStrategy):
                     
                     break
             
-            # Move forward more before turning
             self.motor.move(SEARCH_MOVE_DISTANCE)
             time.sleep(FRAME_PROCESS_DELAY)
             
-            # Only turn occasionally, not every loop
-            if search_attempts % 3 == 0:  # Turn every 3rd attempt
+            if search_attempts % 3 == 0:
                 for angle in [SEARCH_TURN_ANGLE, -SEARCH_TURN_ANGLE]:
                     img, dets, blues = self._search_pattern_turn(angle)
                     matching_can = self._find_matching_can(dets) if img is not None else None
@@ -677,7 +547,6 @@ class FindMatchingCansStrategy(BaseStrategy):
                         clear, _ = self._check_path_clear(blues, matching_can, APPROACH_PATH_MARGIN_INCHES)
                         if clear:
                             break
-                # Return to forward
                 self.motor.turn(-SEARCH_TURN_ANGLE)
                 time.sleep(TURN_SETTLE_DELAY)
         
@@ -689,7 +558,7 @@ class FindMatchingCansStrategy(BaseStrategy):
         }
     
     def _find_matching_can(self, dets):
-        """Find matching can in detections. Yellow constraint: yellow cans only go in yellow zone."""
+        """Find matching can in detections."""
         for det in dets:
             if not det.is_can or self.target_color not in det.class_name:
                 continue
@@ -700,25 +569,8 @@ class FindMatchingCansStrategy(BaseStrategy):
         return None
 
 
-# ============================================================================
-# TWO CAN STRATEGY
-# ============================================================================
-
 class TwoCanStrategy(BaseStrategy):
-    """Find first can, then find 1 matching can (total: 2 cans).
-    
-    Composed strategy that chains:
-    - FindFirstCanStrategy → FindMatchingCansStrategy(target_count=1)
-    
-    Returns:
-        {
-            'success': bool,
-            'cans_collected': int,  # Should be 2
-            'first_can_color': str,
-            'first_can_result': dict,
-            'matching_cans_result': dict
-        }
-    """
+    """Find first can, then find 1 matching can (total: 2 cans)."""
     
     def _execute(self) -> Dict:
         """Execute two can strategy."""
@@ -772,40 +624,10 @@ class TwoCanStrategy(BaseStrategy):
         }
 
 
-# ============================================================================
-# THREE CAN STRATEGY
-# ============================================================================
-
 class ThreeCanStrategy(BaseStrategy):
-    """Find first can, then find matching cans (total: 1-3 cans).
-    
-    Composed strategy that chains:
-    - FindFirstCanStrategy → FindMatchingCansStrategy → NavigateToZoneStrategy
-    
-    CRITICAL: Yellow cans can only go in yellow zone. Green/red cans can be stacked.
-    If first can is yellow, only collect yellow cans. If first can is green/red, can collect matching for stacking.
-    
-    Args:
-        target_count: Number of additional matching cans to find after first (default: 0 for one-can mode)
-                     0 = one can total, 2 = three cans total
-    
-    Returns:
-        {
-            'success': bool,
-            'cans_collected': int,  # 1 + target_count
-            'first_can_color': str,
-            'first_can_result': dict,
-            'matching_cans_result': dict,
-            'zone_result': dict
-        }
-    """
+    """Find first can, then find matching cans (total: 1-3 cans)."""
     
     def __init__(self, target_count=0, *args, **kwargs):
-        """Initialize three can strategy.
-        
-        Args:
-            target_count: Number of additional matching cans to find after first (default: 0)
-        """
         super().__init__(*args, **kwargs)
         self.target_count = target_count
     
@@ -889,36 +711,10 @@ class ThreeCanStrategy(BaseStrategy):
         }
 
 
-# ============================================================================
-# NAVIGATE TO ZONE STRATEGY
-# ============================================================================
-
 class NavigateToZoneStrategy(BaseStrategy):
-    """Navigate to zone matching can color and release cans.
-    
-    Behavior:
-    - Searches for zone matching the can color (e.g., 'red' → 'red_zone')
-    - Approaches zone using visual servoing
-    - Releases cans when at zone
-    
-    Args:
-        can_color: Color of collected cans (e.g., 'red', 'green', 'yellow')
-    
-    Returns:
-        {
-            'success': bool,
-            'zone_color': str,
-            'final_distance': float,
-            'cans_released': bool
-        }
-    """
+    """Navigate to zone matching can color and release cans."""
     
     def __init__(self, can_color, *args, **kwargs):
-        """Initialize navigate to zone strategy.
-        
-        Args:
-            can_color: Color of collected cans
-        """
         super().__init__(*args, **kwargs)
         self.can_color = can_color
         self.blue_guard = BlueBoundaryGuard(self.camera, self.hsv)
@@ -1058,26 +854,15 @@ class NavigateToZoneStrategy(BaseStrategy):
             self.claw.open()
             time.sleep(CLAW_OPEN_RECOVERY_DELAY)
         else:
-            # Claw not available - wait for synchronization time
-            # open() typically takes ~0.2-0.3s + recovery delay
             time.sleep(CLAW_OPEN_RECOVERY_DELAY)
         self._prepare_motor_after_servo(is_backward=True)
         self.motor.move(-6)
-        time.sleep(MOTOR_RECOVERY_AFTER_SERVO_BACKWARD_DELAY)
         
         return {'success': True, 'zone_color': f'{self.can_color}_zone', 'final_distance': final_dist, 'cans_released': True}
 
 
-# ============================================================================
-# FULL CYCLE STRATEGY
-# ============================================================================
-
 class FullCycleStrategy(BaseStrategy):
-    """Complete autonomous cycle: 3 cans → zone → release.
-    
-    Note: This is redundant with ThreeCanStrategy(target_count=2) which already includes zone navigation.
-    Kept for backward compatibility.
-    """
+    """Complete autonomous cycle: 3 cans → zone → release."""
     
     def _execute(self) -> Dict:
         """Execute full cycle strategy."""
@@ -1097,7 +882,7 @@ if __name__ == "__main__":
     
     print("\nInitializing components...")
     camera = RealSenseCamera()
-    camera.start()  # Start camera pipeline before use
+    camera.start()
     yolo = YOLODetector()
     hsv = BlueBoundaryDetector()
     motor = Motor()
