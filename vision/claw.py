@@ -14,12 +14,12 @@ class Claw:
         if self._raven is None:
             print("[CLAW DEBUG] Initializing Raven...")
             self._raven = Raven()
-            time.sleep(0.1)  # Let Raven initialize
-            # Set initial position directly (don't call self.open() to avoid recursion)
+            time.sleep(0.1)  # Let Raven hardware initialize
+            # Set initial position (open)
             self._pos = CLAW_OPEN_POSITION
             print(f"[CLAW DEBUG] Setting initial position to {self._pos} (OPEN)")
             self._raven.set_servo_position(self._ch, self._pos)
-            time.sleep(0.2)  # Wait for servo to move
+            time.sleep(0.3)  # Wait for servo to move to initial position
             print(f"[CLAW DEBUG] Raven initialized, servo set to {self._pos}")
 
     @property
@@ -31,25 +31,32 @@ class Claw:
     def set_position(self, deg):
         self._init()
         self._pos = max(-90, min(90, deg))
+        print(f"[CLAW DEBUG] set_position: Setting to {self._pos}")
         self._raven.set_servo_position(self._ch, self._pos)
-        time.sleep(0.2)  # Wait for servo to move
+        time.sleep(0.3)  # Wait for servo to complete movement
 
     def open(self):
         self._init()
+        old_pos = self._pos
         self._pos = CLAW_OPEN_POSITION
-        print(f"[CLAW DEBUG] OPEN: Setting servo CH{self._ch} to position {self._pos} (config says OPEN={CLAW_OPEN_POSITION})")
+        print(f"[CLAW DEBUG] OPEN: Moving from {old_pos} to {self._pos}")
         self._raven.set_servo_position(self._ch, self._pos)
-        time.sleep(0.2)  # Wait for servo to move
-        print(f"[CLAW DEBUG] OPEN: Command sent, waited 0.2s")
+        # Servo needs time to physically move - longer delay for larger movements
+        move_time = 0.3 if abs(old_pos - self._pos) > 10 else 0.2
+        time.sleep(move_time)
+        print(f"[CLAW DEBUG] OPEN: Completed, waited {move_time}s")
 
     def close(self):
         self._init()
+        old_pos = self._pos
         self._pos = CLAW_CLOSE_POSITION
-        print(f"[CLAW DEBUG] CLOSE: Setting servo CH{self._ch} to position {self._pos} (config says CLOSE={CLAW_CLOSE_POSITION})")
-        print(f"[CLAW DEBUG] CLOSE: Raven initialized={self._raven is not None}, current pos={self.position}")
+        print(f"[CLAW DEBUG] CLOSE: Moving from {old_pos} to {self._pos}")
+        print(f"[CLAW DEBUG] CLOSE: Raven initialized={self._raven is not None}")
         self._raven.set_servo_position(self._ch, self._pos)
-        time.sleep(0.2)  # Wait for servo to move
-        print(f"[CLAW DEBUG] CLOSE: Command sent, waited 0.2s, new pos={self.position}")
+        # Servo needs time to physically move - longer delay for larger movements
+        move_time = 0.3 if abs(old_pos - self._pos) > 10 else 0.2
+        time.sleep(move_time)
+        print(f"[CLAW DEBUG] CLOSE: Completed, waited {move_time}s, new pos={self.position}")
 
     def grab(self, delay=0.5):
         self.open()
