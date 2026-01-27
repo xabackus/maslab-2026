@@ -43,6 +43,7 @@ class TestRunner:
         print(f"  {msg}")
         self.status = msg
 
+    # Level 1: Unit
     def t1(self):
         print("\n=== [1] Claw Open ===")
         self.claw.open(); self.log("Opened")
@@ -63,6 +64,7 @@ class TestRunner:
         print("\n=== [4] Motor Turn 90 ===")
         self.log(f"Turned {self.motor.turn(90):.1f}deg")
 
+    # Level 2: Integration
     def t5(self):
         print("\n=== [5] Approach Can ===")
         self.abort = False
@@ -76,23 +78,27 @@ class TestRunner:
         if blue_blocks_path(blues, t): self.log("Blue blocks path"); return False
         if t.bbox[3] > MAX_CAN_HEIGHT_PX:
             self.log("Too close, backing up"); self.motor.move(-6)
-        self.log(f"Target: {t.class_name} {t.depth_m*100:.0f}cm")
-        for _ in range(20):
-            if self.abort: return False
-            img, dets, _ = self.frame()
-            if img is None:
-                time.sleep(0.1)
-                continue
-            t = get_best_can(dets)
-            if not t: self.log("Lost target"); return False
-            ready, reason = is_ready_to_measure(t)
-            if ready: self.log("READY"); return True
-            off = t.center[0] - FRAME_WIDTH // 2
-            if abs(off) > CENTER_TOLERANCE_PX:
-                self.motor.turn(max(-15, min(15, -off * 0.1))); time.sleep(0.2)
-            elif t.bbox[3] < MIN_CAN_HEIGHT_PX:
-                self.motor.move(4); time.sleep(0.2)
-        return False
+        
+        # Calculate straight-line horizontal distance accounting for camera tilt
+        depth_m = get_bottom_midpoint_depth(t, self.cam)
+        if depth_m <= 0:
+            self.log("No depth reading"); return False
+        
+        # Convert to horizontal distance (accounts for camera tilt via HORIZ_COS)
+        horiz_cm = get_horizontal_distance(depth_m * 100)
+        horiz_in = horiz_cm / 2.54
+        self.log(f"Target: {t.class_name} at {horiz_in:.1f}in horizontal distance")
+        
+        # Approach directly to the can using calculated distance
+        if horiz_in > 0:
+            self.log(f"Moving {horiz_in:.1f}in to approach can")
+            self.motor.move(horiz_in)
+            time.sleep(0.5)
+            self.log("Approach complete")
+            return True
+        else:
+            self.log("Invalid distance")
+            return False
 
     def t6(self):
         print("\n=== [6] Blue Avoidance ===")
@@ -121,6 +127,7 @@ class TestRunner:
         self.log(f"Grabbed {self.can_color}!")
         return True
 
+    # Level 3: Behavior
     def t8(self):
         print("\n=== [8] Search Mode ===")
         self.abort = False
@@ -149,29 +156,7 @@ class TestRunner:
                 dets = []
             t = get_best_can(dets)
             if t and t.confidence >= MIN_CONFIDENCE:
-                self.log(f"Found {t.class_name} at {t.depth_m*100:.0f}cm")
-                # Calculate straight-line horizontal distance accounting for camera tilt
-                depth_m = get_bottom_midpoint_depth(t, self.cam)
-                if depth_m > 0:
-                    # Convert to horizontal distance (accounts for camera tilt via HORIZ_COS)
-                    horiz_cm = get_horizontal_distance(depth_m * 100)
-                    horiz_in = horiz_cm / 2.54
-                    # Margin of error: approach to within 18 inches (6 inch margin from claw reach)
-                    target_dist = CLAW_REACH_INCHES + 6  # 18 inches total
-                    if horiz_in > target_dist:
-                        move_dist = horiz_in - target_dist
-                        # Add 10% margin of error for safety
-                        move_dist *= 0.9
-                        self.log(f"Approaching: {horiz_in:.1f}in -> moving {move_dist:.1f}in")
-                        self.motor.move(move_dist)
-                        time.sleep(0.3)
-                        return True
-                    else:
-                        self.log(f"Already close enough ({horiz_in:.1f}in)")
-                        return True
-                else:
-                    self.log("No depth reading, using visual approach")
-                    return True
+                self.log(f"Found {t.class_name}"); return True
             safe, _ = self.blue_safe(blues)
             if not safe: self.motor.move(-6); self.motor.turn(90); continue
             self.motor.move(6); time.sleep(0.2)
