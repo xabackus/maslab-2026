@@ -52,6 +52,44 @@ class Motor:
         self._init()
         self._stop()
 
+    def drive_forward_continuous(self, speed, steering_correction=0):
+        """Drive forward continuously with encoder and visual correction.
+        
+        Combines encoder-based heading correction with visual steering correction.
+        Continuously drives forward (doesn't stop until stop() is called).
+        
+        Args:
+            speed: Base forward speed (0-100)
+            steering_correction: Visual steering correction (positive = turn right)
+        """
+        self._init()
+        speed = max(0, min(100, abs(speed)))
+        
+        # Read encoder counts
+        left_counts = abs(self._raven.get_motor_encoder(self._L))
+        right_counts = abs(self._raven.get_motor_encoder(self._R))
+        
+        # Encoder-based drift correction
+        # If right > left, robot drifted CCW, speed up left (positive correction)
+        # If left > right, robot drifted CW, speed up right (negative correction)
+        encoder_diff = right_counts - left_counts
+        encoder_correction = encoder_diff * HEADING_KP
+        encoder_correction = max(-5, min(5, encoder_correction))  # Limit correction
+        
+        # Combine: visual steering + encoder correction
+        # Positive steering = turn right = speed up left, slow right
+        # Negative steering = turn left = slow left, speed up right
+        left_speed = speed + encoder_correction - steering_correction
+        right_speed = speed - encoder_correction + steering_correction
+        
+        # Clamp speeds
+        left_speed = max(0, min(100, left_speed))
+        right_speed = max(0, min(100, right_speed))
+        
+        # Apply motor speeds (forward = reverse=True for left, reverse=False for right)
+        self._raven.set_motor_speed_factor(self._L, left_speed, reverse=True)
+        self._raven.set_motor_speed_factor(self._R, right_speed, reverse=False)
+
     def turn(self, deg):
         """Turn by degrees. Positive=CCW, negative=CW. Returns actual."""
         if deg == 0: return 0.0
@@ -86,7 +124,7 @@ class Motor:
         cum += self._rotation(last_h, cur)
         last_h = cur
 
-        # Fine correction phase 
+        # Fine correction phase - small pulses to hit exact angle
         CORR_SPEED, TOL, MAX_ATT = 8, 2.0, 3
         for _ in range(MAX_ATT):
             cur = self._heading()
