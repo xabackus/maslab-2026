@@ -11,8 +11,7 @@ from hsv import BlueBoundaryDetector
 from motor import Motor
 from claw import Claw
 from utils import (get_horizontal_distance, is_fully_visible, is_ready_to_measure,
-                   get_bottom_midpoint_depth, get_bottom_midpoint_pixel, get_best_can, blue_blocks_path,
-                   approach_can_iterative)
+                   get_best_can, blue_blocks_path, approach_can_iterative)
 
 
 class TestRunner:
@@ -107,7 +106,13 @@ class TestRunner:
         if not t: self.log("No can"); return False
         ready, reason = is_ready_to_measure(t)
         if not ready: self.log(f"Not ready: {reason}"); return False
-        d = get_bottom_midpoint_depth(t, self.cam)
+        # Use detection depth if available, otherwise get depth at center pixel
+        if hasattr(t, 'depth_m') and t.depth_m > 0:
+            d = t.depth_m
+        else:
+            x, y, w, h = t.bbox
+            px, py = x + w // 2, y + h // 2
+            d = self.cam.get_depth(px, py)
         if d <= 0: self.log("Bad depth"); return False
         h_in = get_horizontal_distance(d * 100) / 2.54
         self.log(f"Dist: {h_in:.1f}in")
