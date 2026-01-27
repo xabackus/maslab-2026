@@ -91,7 +91,7 @@ class TestRunner:
         self.log(f"Target: {t.class_name} at {horiz_cm:.1f}cm ({horiz_in:.1f}in) horizontal distance")
    
         if horiz_in > 0:
-            move_dist = horiz_in + 1.0  # Compensate for camera-to-front offset
+            move_dist = horiz_in + 1.25  # Compensate for camera-to-front offset
             self.log(f"Moving {move_dist:.1f}in to approach can (calculated: {horiz_in:.1f}in + 1in offset)")
             self.motor.move(move_dist)
             time.sleep(0.5)
