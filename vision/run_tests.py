@@ -189,8 +189,7 @@ class TestRunner:
         
         from utils import get_bottom_midpoint_pixel, get_horizontal_distance
         
-        bottom_px, bottom_py = get_bottom_midpoint_pixel(t)
-        initial_x_offset = t.center[0] - FRAME_WIDTH // 2
+        original_can_color = t.class_name if t.is_can else None
         
         self.motor._init()
         self.motor._raven.set_motor_encoder(self.motor._L, 0)
@@ -198,16 +197,12 @@ class TestRunner:
         
         STEERING_KP = 0.15
         MAX_STEERING = 10
-        TARGET_DISTANCE_INCHES = 12
+        TARGET_DISTANCE_INCHES = 4
         DRIVE_SPEED = 20
         MIN_DRIVE_SPEED = 12
         offset_inches = 1.3
         
-        initial_steering = -initial_x_offset * STEERING_KP
-        initial_steering = max(-MAX_STEERING, min(MAX_STEERING, initial_steering))
-        
-        self.log(f"Locked on to can bottom pixel ({bottom_px}, {bottom_py}), steering: {initial_steering:.1f}")
-        self.log(f"Driving until bottom pixel reaches {TARGET_DISTANCE_INCHES} inches...")
+        self.log(f"Approaching can (target: {TARGET_DISTANCE_INCHES} inches)...")
         
         while True:
             if self.abort:
@@ -220,7 +215,27 @@ class TestRunner:
                 self.motor.stop()
                 return False
             
+            can = None
+            if original_can_color:
+                for d in dets:
+                    if d.is_can and d.class_name == original_can_color:
+                        can = d
+                        break
+            
+            if can is None:
+                for d in dets:
+                    if d.is_can:
+                        can = d
+                        break
+            
+            if can is None:
+                self.log("Lost sight of can, stopping...")
+                self.motor.stop()
+                return False
+            
+            bottom_px, bottom_py = get_bottom_midpoint_pixel(can)
             depth_m = self.cam.get_depth(bottom_px, bottom_py)
+            
             if depth_m <= 0:
                 self.log("No valid depth at bottom pixel, continuing...")
                 time.sleep(0.05)
@@ -239,13 +254,18 @@ class TestRunner:
             
             base_speed = max(MIN_DRIVE_SPEED, min(DRIVE_SPEED, error * 2))
             
-            self.motor.drive_forward_continuous(base_speed, initial_steering)
+            x_offset = can.center[0] - FRAME_WIDTH // 2
+            steering = -x_offset * STEERING_KP
+            steering = max(-MAX_STEERING, min(MAX_STEERING, steering))
             
-            left_speed = base_speed - initial_steering
-            right_speed = base_speed + initial_steering
+            self.motor.drive_forward_continuous(base_speed, steering)
+            
+            left_speed = base_speed - steering
+            right_speed = base_speed + steering
             left_speed = max(0, min(100, left_speed))
             right_speed = max(0, min(100, right_speed))
-            self.log(f"Bottom dist: {robot_front_distance_inches:.1f}in (target: {TARGET_DISTANCE_INCHES}in) | L:{left_speed:.0f} R:{right_speed:.0f}")
+            centered_str = "CENTERED" if abs(x_offset) < 30 else f"off by {x_offset:+d}px"
+            self.log(f"Bottom dist: {robot_front_distance_inches:.1f}in (target: {TARGET_DISTANCE_INCHES}in) | {centered_str} | L:{left_speed:.0f} R:{right_speed:.0f}")
             
             time.sleep(0.05)
 
