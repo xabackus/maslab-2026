@@ -168,8 +168,29 @@ class Motor:
         fwd = inches > 0
         target = abs(inches) * COUNTS_PER_INCH
         print(f"[MOTOR DEBUG] Target: {target:.0f} counts ({abs(inches):.1f} inches)")
+        
+        # Reset encoders
         self._raven.set_motor_encoder(self._L, 0)
         self._raven.set_motor_encoder(self._R, 0)
+        
+        # Start motors with initial speed BEFORE entering loop
+        # This helps overcome voltage sag and ensures motors start moving
+        initial_speed = MOVE_MIN_SPEED + 5  # Start with slightly higher speed
+        print(f"[MOTOR DEBUG] Starting motors with initial speed: {initial_speed}")
+        if fwd:
+            self._raven.set_motor_speed_factor(self._L, initial_speed, reverse=True)
+            self._raven.set_motor_speed_factor(self._R, initial_speed, reverse=False)
+        else:
+            self._raven.set_motor_speed_factor(self._L, initial_speed, reverse=False)
+            self._raven.set_motor_speed_factor(self._R, initial_speed, reverse=True)
+        
+        # Give motors time to start moving (especially important after voltage sag)
+        time.sleep(0.2)
+        
+        # Check initial encoder reading
+        lc_start = abs(self._raven.get_motor_encoder(self._L))
+        rc_start = abs(self._raven.get_motor_encoder(self._R))
+        print(f"[MOTOR DEBUG] Initial encoder reading: L:{lc_start}, R:{rc_start}")
 
         # Safety timeout - max 10 seconds for 6 inches (should take ~2-3 seconds normally)
         max_time = 10.0
@@ -191,13 +212,32 @@ class Motor:
             lc, rc = abs(self._raven.get_motor_encoder(self._L)), abs(self._raven.get_motor_encoder(self._R))
             avg = (lc + rc) / 2
             
-            # Check if motors are stuck (not moving)
-            if abs(avg - last_avg) < 1 and elapsed > 0.5:  # No movement for 0.5s
+            # Check if motors are stuck (not moving) - but give them more time to start
+            # Wait at least 0.8s before checking for stuck (motors need time after voltage sag)
+            if abs(avg - last_avg) < 1 and elapsed > 0.8:  # No movement for 0.3s after startup delay
                 stuck_count += 1
-                if stuck_count > 50:  # Stuck for 0.5s (50 * 0.01s)
-                    print(f"[MOTOR DEBUG] STUCK - encoders not moving (L:{lc}, R:{rc}, avg:{avg:.0f})")
-                    self._stop()
-                    raise RuntimeError(f"Motors stuck - encoders not moving (L:{lc}, R:{rc})")
+                if stuck_count > 30:  # Stuck for 0.3s (30 * 0.01s)
+                    print(f"[MOTOR DEBUG] STUCK - encoders not moving (L:{lc}, R:{rc}, avg:{avg:.0f}) after {elapsed:.1f}s")
+                    print(f"[MOTOR DEBUG] Attempting to restart motors with higher speed...")
+                    # Try restarting with higher speed
+                    restart_speed = min(50, MOVE_MAX_SPEED)
+                    if fwd:
+                        self._raven.set_motor_speed_factor(self._L, restart_speed, reverse=True)
+                        self._raven.set_motor_speed_factor(self._R, restart_speed, reverse=False)
+                    else:
+                        self._raven.set_motor_speed_factor(self._L, restart_speed, reverse=False)
+                        self._raven.set_motor_speed_factor(self._R, restart_speed, reverse=True)
+                    time.sleep(0.3)
+                    # Check again
+                    lc_check = abs(self._raven.get_motor_encoder(self._L))
+                    rc_check = abs(self._raven.get_motor_encoder(self._R))
+                    if lc_check == lc and rc_check == rc:
+                        print(f"[MOTOR DEBUG] Motors still not moving - voltage may be too low")
+                        self._stop()
+                        raise RuntimeError(f"Motors stuck - encoders not moving (L:{lc}, R:{rc}) - voltage may be too low after claw operation")
+                    else:
+                        print(f"[MOTOR DEBUG] Motors started after restart!")
+                        stuck_count = 0  # Reset stuck counter
             else:
                 stuck_count = 0
             
