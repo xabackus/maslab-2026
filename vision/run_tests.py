@@ -139,11 +139,12 @@ class TestRunner:
         self.log(msg)
         if success:
             self.log(f"Approach complete - final distance: {final_dist:.1f}in")
-            # Add forward movement to keep going after approach
+            # Add forward movement with tilt to help can fall into claw
+            # Slowing right wheel creates left tilt, helping can fall into claw
             time.sleep(0.2)  # Brief pause after approach stops
-            self.log(f"Moving forward 3in...")
-            self.motor.move(3)
-            self.log(f"Forward movement complete")
+            self.log(f"Moving forward 4.5in with tilt (to help can fall in)...")
+            self.motor.move_with_tilt(4.5, tilt_factor=0.65)  # Longer distance, more tilt
+            self.log(f"Tilted forward movement complete")
         return success
 
     def t6(self):
@@ -234,7 +235,9 @@ class TestRunner:
                 continue
             self.motor.stop()
             time.sleep(0.2)
-            self.motor.move(6); time.sleep(0.2)
+            # Search forward - move forward a longer distance to cover more ground
+            self.log("Search forward...")
+            self.motor.move(18); time.sleep(0.2)
             self.motor.stop()
             time.sleep(0.1)
             self.motor.turn(30); time.sleep(0.2)
