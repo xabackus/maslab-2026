@@ -102,111 +102,6 @@ class TestRunner:
         cv2.imshow('Tests', disp)
         cv2.waitKey(100)  # Brief display update
 
-    def align_straight_line(self, target_detection=None, max_attempts=10, threshold_px=5):
-        """Align robot perfectly straight towards can (straight line alignment).
-        
-        Ensures the can is directly in the middle of the robot's path.
-        Uses aggressive KP-based turning to center the can.
-        
-        Args:
-            target_detection: Optional Detection object to align to. If None, finds best can.
-            max_attempts: Maximum alignment attempts
-            threshold_px: Pixel threshold for considering aligned (default: 5px)
-        
-        Returns:
-            bool: True if aligned successfully, False otherwise
-        """
-        self.log("Straight line alignment: centering can...")
-        
-        for attempt in range(max_attempts):
-            # Get fresh frame BEFORE checking position
-            img, dets, _ = self.frame()
-            if img is None:
-                time.sleep(0.1)
-                continue
-            
-            if dets is None:
-                dets = []
-            
-            # Always get fresh detection - don't reuse stale target_detection after first attempt
-            # Only use target_detection on first attempt to identify which can to track
-            if attempt == 0 and target_detection:
-                # First attempt: use target_detection to identify can, but get fresh position
-                target_color = target_detection.class_name if hasattr(target_detection, 'class_name') else None
-                can = get_best_can(dets)
-                # Prefer same color can if available
-                if target_color and can and can.class_name != target_color:
-                    for d in dets:
-                        if d.is_can and target_color in d.class_name:
-                            can = d
-                            break
-            else:
-                # After first attempt: always get fresh detection
-                can = get_best_can(dets)
-            
-            if not can:
-                self.log("No can found for alignment")
-                return False
-            
-            # Calculate offset from center using FRESH detection
-            x_offset = can.center[0] - FRAME_WIDTH // 2
-            
-            # Check if aligned (within threshold)
-            if abs(x_offset) <= threshold_px:
-                self.log(f"Aligned! Can offset: {x_offset:.0f}px")
-                return True
-            
-            # Calculate turn angle - use MUCH more aggressive KP for better centering
-            # Convert pixel offset to turn angle
-            # Camera FOV ~60 degrees, 640px width
-            # More aggressive: use higher multiplier for faster convergence
-            pixel_to_angle_ratio = 60.0 / FRAME_WIDTH  # ~0.094 degrees per pixel
-            
-            # MUCH more aggressive KP: larger offset = VERY large turn
-            # Increased multipliers significantly to ensure large turns
-            if abs(x_offset) > 50:
-                # Far off center - use VERY large turn
-                turn_kp = 4.0  # Much more aggressive - 4x multiplier
-            elif abs(x_offset) > 30:
-                # Medium-large offset - large turn
-                turn_kp = 3.0  # Increased from 1.5
-            elif abs(x_offset) > 20:
-                # Medium offset - moderate-large turn
-                turn_kp = 2.5  # Increased from 1.2
-            else:
-                # Close to center - still use significant turn
-                turn_kp = 2.0  # Increased from 0.8
-            
-            turn_angle = x_offset * pixel_to_angle_ratio * turn_kp
-            # Increased limit significantly to allow much larger turns
-            turn_angle = max(-45, min(45, turn_angle))  # Limit to ±45 degrees per adjustment
-            
-            self.log(f"Align attempt {attempt+1}: {turn_angle:.1f}deg (offset: {x_offset:.0f}px, KP: {turn_kp:.1f})")
-            
-            # Perform the turn
-            self.motor.turn(turn_angle)
-            
-            # Wait for turn to complete AND settle
-            time.sleep(0.5)  # Increased wait time for better settling
-            
-            # Get fresh frame AFTER turn to check new position
-            # Always get fresh detection, don't reuse target_detection
-            img, dets, _ = self.frame()
-            if img is not None and dets:
-                # Always get fresh can detection after turn
-                can_after = get_best_can(dets)
-                if can_after:
-                    new_offset = can_after.center[0] - FRAME_WIDTH // 2
-                    improvement = abs(x_offset) - abs(new_offset)
-                    self.log(f"After turn: new offset {new_offset:.0f}px (improved by {improvement:.0f}px)")
-                    
-                    # If we're getting worse or not improving, try larger turn next time
-                    if improvement < 5 and abs(new_offset) > threshold_px:
-                        self.log(f"Limited improvement, will use larger turn next attempt")
-        
-        self.log("Alignment incomplete after max attempts")
-        return False
-
     # Level 1: Unit
     def t1(self):
         print("\n=== [1] Claw Open ===")
@@ -280,9 +175,10 @@ class TestRunner:
 
     # Level 2: Integration
     def t5(self):
+        """Approach can using visual servoing."""
         print("\n=== [5] Approach Can ===")
         self.abort = False
-        # Get fresh frame
+        
         print("Getting initial frame...")
         img, dets, blues = self.frame()
         if img is None:
@@ -291,48 +187,93 @@ class TestRunner:
         if not t: self.log("No can"); return False
         if blue_blocks_path(blues, t): self.log("Blue blocks path"); return False
         
-        # Initial alignment: ensure robot is straight towards can before starting approach
-        self.log("Initial alignment: ensuring straight line to can...")
-        self.align_straight_line(t, max_attempts=8, threshold_px=8)
+        original_can_color = t.class_name if t.is_can else None
         
-        if t.bbox[3] > MAX_CAN_HEIGHT_PX:
-            self.log("Too close, backing up with alignment...")
-            # Align before backing up
-            self.align_straight_line(t, max_attempts=5, threshold_px=10)
-            self.motor.move(-6)
-            # Re-align after backing up
-            time.sleep(0.2)
-            img, dets, _ = self.frame()
-            if img is not None and dets:
-                t = get_best_can(dets)
-                if t:
-                    self.align_straight_line(t, max_attempts=5, threshold_px=10)
+        self.motor._init()
+        self.motor._raven.set_motor_encoder(self.motor._L, 0)
+        self.motor._raven.set_motor_encoder(self.motor._R, 0)
         
-        # Use two-phase approach: visual servoing + blind finish
-        # Phase 1: Continuously drive forward while correcting heading (visual + encoder)
-        # Phase 2: If can disappears, finish using encoder-based movement
-        # Increased close threshold to allow more distance
-        success, final_dist, msg = approach_can_iterative(
-            t, self.cam, self.motor, self.frame, close_threshold_inches=8.0
-        )
-        self.log(msg)
-        if success:
-            self.log(f"Approach complete - final distance: {final_dist:.1f}in")
+        STEERING_KP = 0.15
+        MAX_STEERING = 10
+        HEADING_KP = 0.02
+        TARGET_DISTANCE_M = 0.3048
+        TOLERANCE_M = 0.02
+        DRIVE_SPEED = 20
+        MIN_DRIVE_SPEED = 12
+        
+        self.log(f"Approaching with visual servoing (target: 12 inches)...")
+        
+        while True:
+            if self.abort:
+                self.motor.stop()
+                return False
             
-            # Final alignment: ensure robot is perfectly straight towards can
-            # Use aggressive straight-line alignment to center the can
             img, dets, _ = self.frame()
-            if img is not None and dets:
-                can = get_best_can(dets)
-                if can:
-                    self.align_straight_line(can, max_attempts=10, threshold_px=5)
+            if img is None:
+                self.log("Lost camera feed, stopping...")
+                self.motor.stop()
+                return False
             
-            # Add forward movement to help can fall into claw
-            time.sleep(0.2)  # Brief pause after alignment
-            self.log(f"Moving forward 4.5in (to help can fall in)...")
-            self.motor.move(4.5)
-            self.log(f"Forward movement complete")
-        return success
+            can = None
+            if original_can_color:
+                for d in dets:
+                    if d.is_can and d.class_name == original_can_color:
+                        can = d
+                        break
+            
+            if can is None:
+                for d in dets:
+                    if d.is_can:
+                        can = d
+                        break
+            
+            if can is None:
+                self.log("Lost sight of can, stopping...")
+                self.motor.stop()
+                return False
+            
+            x, y, w, h = can.bbox
+            px = x + w // 2
+            py = y + h // 2
+            
+            if hasattr(can, 'depth_m') and can.depth_m > 0:
+                distance_m = can.depth_m
+            else:
+                distance_m = self.cam.get_depth(px, py)
+            
+            if distance_m <= 0:
+                self.log("No valid depth reading, continuing...")
+                time.sleep(0.05)
+                continue
+            
+            error = distance_m - TARGET_DISTANCE_M
+            
+            if error <= TOLERANCE_M:
+                self.motor.stop()
+                self.log(f"Done! Stopped at {distance_m:.3f} m ({distance_m/0.3048:.1f} inches)")
+                return True
+            
+            base_speed = max(MIN_DRIVE_SPEED, min(DRIVE_SPEED, error * 50))
+            
+            x_offset = can.center[0] - FRAME_WIDTH // 2
+            steering = -x_offset * STEERING_KP
+            steering = max(-MAX_STEERING, min(MAX_STEERING, steering))
+            
+            self.motor.drive_forward_continuous(base_speed, steering)
+            
+            centered_str = "CENTERED" if abs(x_offset) < 30 else f"off by {x_offset:+d}px"
+            left_counts = abs(self.motor._raven.get_motor_encoder(self.motor._L))
+            right_counts = abs(self.motor._raven.get_motor_encoder(self.motor._R))
+            encoder_diff = right_counts - left_counts
+            encoder_correction = encoder_diff * HEADING_KP
+            encoder_correction = max(-3, min(3, encoder_correction))
+            left_speed = base_speed + encoder_correction - steering
+            right_speed = base_speed - encoder_correction + steering
+            left_speed = max(0, min(100, left_speed))
+            right_speed = max(0, min(100, right_speed))
+            self.log(f"Dist: {distance_m:.2f}m ({distance_m/0.3048:.0f}in) | {centered_str} | L:{left_speed:.0f} R:{right_speed:.0f}")
+            
+            time.sleep(0.05)
 
     def t6(self):
         print("\n=== [6] Blue Avoidance ===")
