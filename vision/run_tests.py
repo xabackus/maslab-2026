@@ -84,8 +84,7 @@ class TestRunner:
         # Phase 1: Continuously drive forward while correcting heading (visual + encoder)
         # Phase 2: If can disappears, finish using encoder-based movement
         success, final_dist, msg = approach_can_iterative(
-            t, self.cam, self.motor, self.frame,
-            offset_inches=None, max_iterations=3, close_threshold_inches=None
+            t, self.cam, self.motor, self.frame
         )
         self.log(msg)
         if success:
