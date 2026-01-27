@@ -103,15 +103,57 @@ class Motor:
     def turn(self, deg):
         """Turn by degrees. Positive=CCW, negative=CW. Returns actual."""
         if deg == 0: return 0.0
+        print(f"[MOTOR DEBUG] turn({deg:.1f}deg) - Initializing...")
         self._init()
+        if self._raven is None:
+            raise RuntimeError("Motor initialization failed - Raven is None")
+        print(f"[MOTOR DEBUG] Raven initialized, setting up turn...")
+        
+        # Extended delay before starting turn - critical after servo operations
+        print(f"[MOTOR DEBUG] Waiting for Raven board to stabilize...")
+        time.sleep(0.3)
+        
         self._raven.set_motor_encoder(self._L, 0)
         self._raven.set_motor_encoder(self._R, 0)
         cw = deg < 0
         target = abs(deg)
+        print(f"[MOTOR DEBUG] Target: {target:.1f} degrees ({'CW' if cw else 'CCW'})")
+        
+        # Get initial heading
         last_h = self._heading()
         cum = 0.0
+        
+        # Start motors with initial speed BEFORE entering loop
+        initial_speed = TURN_MIN_SPEED + 5
+        print(f"[MOTOR DEBUG] Starting turn with initial speed: {initial_speed}")
+        if cw:
+            self._raven.set_motor_speed_factor(self._L, initial_speed, reverse=True)
+            self._raven.set_motor_speed_factor(self._R, initial_speed, reverse=True)
+        else:
+            self._raven.set_motor_speed_factor(self._L, initial_speed, reverse=False)
+            self._raven.set_motor_speed_factor(self._R, initial_speed, reverse=False)
+        
+        # Give motors time to start moving
+        print(f"[MOTOR DEBUG] Waiting for motors to start turning...")
+        time.sleep(0.4)
+        
+        loop_count = 0
+        start_time = time.time()
+        max_time = 15.0  # Safety timeout for turns
 
         while abs(cum) < target - 3:
+            loop_count += 1
+            elapsed = time.time() - start_time
+            
+            # Safety timeout check
+            if elapsed > max_time:
+                print(f"[MOTOR DEBUG] Turn TIMEOUT after {elapsed:.1f}s")
+                self._stop()
+                raise RuntimeError(f"Turn timeout after {elapsed:.1f}s")
+            
+            # Debug output every 100 loops
+            if loop_count % 100 == 0:
+                print(f"[MOTOR DEBUG] Turn loop {loop_count}: cum={cum:.1f}/{target:.1f}deg, elapsed={elapsed:.1f}s")
             cur = self._heading()
             cum += self._rotation(last_h, cur)
             last_h = cur
@@ -155,6 +197,7 @@ class Motor:
 
         cur = self._heading()
         cum += self._rotation(last_h, cur)
+        print(f"[MOTOR DEBUG] Turn complete: {cum:.1f} degrees")
         return cum if not cw else -abs(cum)
 
     def move(self, inches):
