@@ -44,6 +44,72 @@ class TestRunner:
         print(f"  {msg}")
         self.status = msg
 
+    def align_straight_line(self, target_detection=None, max_attempts=10, threshold_px=5):
+        """Align robot perfectly straight towards can (straight line alignment).
+        
+        Ensures the can is directly in the middle of the robot's path.
+        Uses aggressive KP-based turning to center the can.
+        
+        Args:
+            target_detection: Optional Detection object to align to. If None, finds best can.
+            max_attempts: Maximum alignment attempts
+            threshold_px: Pixel threshold for considering aligned (default: 5px)
+        
+        Returns:
+            bool: True if aligned successfully, False otherwise
+        """
+        self.log("Straight line alignment: centering can...")
+        
+        for attempt in range(max_attempts):
+            img, dets, _ = self.frame()
+            if img is None:
+                time.sleep(0.1)
+                continue
+            
+            if dets is None:
+                dets = []
+            
+            # Find target can
+            can = target_detection if target_detection else get_best_can(dets)
+            if not can:
+                self.log("No can found for alignment")
+                return False
+            
+            # Calculate offset from center
+            x_offset = can.center[0] - FRAME_WIDTH // 2
+            
+            # Check if aligned (within threshold)
+            if abs(x_offset) <= threshold_px:
+                self.log(f"Aligned! Can offset: {x_offset:.0f}px")
+                return True
+            
+            # Calculate turn angle - use more aggressive KP for better centering
+            # Convert pixel offset to turn angle
+            # Camera FOV ~60 degrees, 640px width
+            # More aggressive: use higher multiplier for faster convergence
+            pixel_to_angle_ratio = 60.0 / FRAME_WIDTH  # ~0.094 degrees per pixel
+            
+            # Adaptive KP: larger offset = more aggressive turn
+            if abs(x_offset) > 50:
+                # Far off center - use larger turn
+                turn_kp = 0.8
+            elif abs(x_offset) > 20:
+                # Medium offset - moderate turn
+                turn_kp = 0.5
+            else:
+                # Close to center - fine adjustment
+                turn_kp = 0.3
+            
+            turn_angle = x_offset * pixel_to_angle_ratio * turn_kp
+            turn_angle = max(-8, min(8, turn_angle))  # Limit to ±8 degrees per adjustment
+            
+            self.log(f"Align attempt {attempt+1}: {turn_angle:.1f}deg (offset: {x_offset:.0f}px)")
+            self.motor.turn(turn_angle)
+            time.sleep(0.3)  # Wait for turn to complete and settle
+        
+        self.log("Alignment incomplete after max attempts")
+        return False
+
     # Level 1: Unit
     def t1(self):
         print("\n=== [1] Claw Open ===")
@@ -127,55 +193,42 @@ class TestRunner:
         t = get_best_can(dets)
         if not t: self.log("No can"); return False
         if blue_blocks_path(blues, t): self.log("Blue blocks path"); return False
+        
+        # Initial alignment: ensure robot is straight towards can before starting approach
+        self.log("Initial alignment: ensuring straight line to can...")
+        self.align_straight_line(t, max_attempts=8, threshold_px=8)
+        
         if t.bbox[3] > MAX_CAN_HEIGHT_PX:
-            self.log("Too close, backing up"); self.motor.move(-6)
+            self.log("Too close, backing up with alignment...")
+            # Align before backing up
+            self.align_straight_line(t, max_attempts=5, threshold_px=10)
+            self.motor.move(-6)
+            # Re-align after backing up
+            time.sleep(0.2)
+            img, dets, _ = self.frame()
+            if img is not None and dets:
+                t = get_best_can(dets)
+                if t:
+                    self.align_straight_line(t, max_attempts=5, threshold_px=10)
         
         # Use two-phase approach: visual servoing + blind finish
         # Phase 1: Continuously drive forward while correcting heading (visual + encoder)
         # Phase 2: If can disappears, finish using encoder-based movement
+        # Increased close threshold to allow more distance
         success, final_dist, msg = approach_can_iterative(
-            t, self.cam, self.motor, self.frame
+            t, self.cam, self.motor, self.frame, close_threshold_inches=8.0
         )
         self.log(msg)
         if success:
             self.log(f"Approach complete - final distance: {final_dist:.1f}in")
             
             # Final alignment: ensure robot is perfectly straight towards can
-            # This helps ensure the robot body is aligned, not just the camera
-            self.log("Final alignment: centering on can...")
-            alignment_attempts = 0
-            max_alignment_attempts = 5
-            alignment_threshold_px = 10  # Pixels from center
-            
-            while alignment_attempts < max_alignment_attempts:
-                img, dets, _ = self.frame()
-                if img is None:
-                    break
-                if dets is None:
-                    dets = []
-                
-                # Find the can
+            # Use aggressive straight-line alignment to center the can
+            img, dets, _ = self.frame()
+            if img is not None and dets:
                 can = get_best_can(dets)
-                if not can:
-                    break
-                
-                # Check if can is centered
-                x_offset = can.center[0] - FRAME_WIDTH // 2
-                if abs(x_offset) <= alignment_threshold_px:
-                    self.log(f"Aligned! Can offset: {x_offset:.0f}px")
-                    break
-                
-                # Calculate turn angle based on offset
-                # Convert pixel offset to approximate turn angle
-                # Assuming ~60 degree FOV: 640px width = 60 degrees
-                # So 1 pixel ≈ 60/640 ≈ 0.094 degrees
-                turn_angle = x_offset * (60.0 / FRAME_WIDTH) * 0.5  # Scale down for smoother alignment
-                turn_angle = max(-5, min(5, turn_angle))  # Limit to ±5 degrees per adjustment
-                
-                self.log(f"Adjusting: {turn_angle:.1f}deg (offset: {x_offset:.0f}px)")
-                self.motor.turn(turn_angle)
-                time.sleep(0.2)
-                alignment_attempts += 1
+                if can:
+                    self.align_straight_line(can, max_attempts=10, threshold_px=5)
             
             # Add forward movement to help can fall into claw
             time.sleep(0.2)  # Brief pause after alignment
