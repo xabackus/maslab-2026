@@ -13,6 +13,8 @@ Usage:
 
 import time
 import sys
+import cv2
+import numpy as np
 from typing import Tuple, Dict
 
 from depth import RealSenseCamera
@@ -109,7 +111,7 @@ SEARCH_TURN_ANGLE = 30  # Reduced from 45 - smaller turns
 SEARCH_MOVE_DISTANCE = 6  # Small forward increments during continuous search
 SEARCH_BACKUP_DISTANCE = 12
 MAX_SEARCH_ATTEMPTS = 20
-SEARCH_FORWARD_BEFORE_TURN = 5  # Move forward N times before doing search pattern (increased)
+SEARCH_FORWARD_BEFORE_TURN = 20  # Move forward MANY times before turning (rarely turn)
 SEARCH_CONTINUOUS_FORWARD_TIME = 2.0  # Move forward continuously for N seconds before checking
 
 MULTI_CAN_BACKUP_DISTANCE_INCHES = 18
@@ -378,13 +380,55 @@ class FindFirstCanStrategy(BaseStrategy):
         super().__init__(*args, **kwargs)
         self.first_can_color = None
         self.blue_guard = BlueBoundaryGuard(self.camera, self.hsv)
+        self.show_display = True  # Show LIDAR display window
+        if self.show_display:
+            cv2.namedWindow('First Can Search - LIDAR', cv2.WINDOW_NORMAL)
         
+    def _draw_lidar_info(self, display, dets, blues):
+        """Draw LIDAR/depth information on display."""
+        if display is None:
+            return None
+        
+        h, w = display.shape[:2]
+        
+        # Draw LIDAR info for cans
+        cans = [d for d in dets if d.is_can]
+        if cans:
+            best_can = get_best_can(dets)
+            if best_can:
+                x, y, bw, bh = best_can.bbox
+                if hasattr(best_can, 'depth_m') and best_can.depth_m > 0:
+                    depth_cm = best_can.depth_m * 100
+                    horiz_cm = get_horizontal_distance(depth_cm)
+                    horiz_in = horiz_cm / 2.54
+                    
+                    # Draw info box
+                    cv2.rectangle(display, (0, h - 100), (w, h), (30, 30, 30), -1)
+                    cv2.putText(display, f"CAN DETECTED: {best_can.class_name}", (10, h-75), 
+                               cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
+                    cv2.putText(display, f"Depth: {depth_cm:.1f}cm | Horizontal: {horiz_cm:.1f}cm ({horiz_in:.1f}in)", 
+                               (10, h-50), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1)
+                    cv2.putText(display, f"Confidence: {best_can.confidence:.0%}", (10, h-25), 
+                               cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
+        
+        # Draw status
+        cv2.rectangle(display, (0, 0), (w, 30), (40, 40, 40), -1)
+        cv2.putText(display, f"SEARCHING FOR FIRST CAN | Cans: {len(cans)} | Blue: {len(blues)}", 
+                   (10, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
+        
+        return display
+    
     def _execute(self) -> Dict:
-        """Execute find first can strategy."""
+        """Execute find first can strategy.
+        
+        Strategy: Move forward continuously, check for cans every frame.
+        Only turn rarely (every 20 forward movements) if no can found.
+        """
         search_loops = 0
-        max_search_loops = 200  # Increased since we're moving forward more
+        max_search_loops = 500  # Increased since we're moving forward continuously
         forward_count = 0  # Track forward movements before turning
-        no_can_count = 0  # Track consecutive frames without can
+        
+        print("[SEARCH] Starting first can search - moving forward continuously, turning rarely...")
         
         while search_loops < max_search_loops:
             search_loops += 1
@@ -392,7 +436,6 @@ class FindFirstCanStrategy(BaseStrategy):
             if not self.blue_guard.is_safe_to_advance():
                 self._handle_blue_boundary()
                 forward_count = 0  # Reset after handling boundary
-                no_can_count = 0
                 continue
             
             img, dets, blues = self._get_frame()
@@ -400,15 +443,30 @@ class FindFirstCanStrategy(BaseStrategy):
                 time.sleep(FRAME_PROCESS_DELAY)
                 continue
             
+            # Display LIDAR info
+            if self.show_display and img is not None:
+                display = self.yolo.draw(img.copy())
+                display = self.hsv.draw(display)
+                display = self._draw_lidar_info(display, dets, blues)
+                
+                # Add depth visualization
+                depth_img = self.camera.depth_image
+                if depth_img is not None and depth_img.max() > 0:
+                    dv = cv2.applyColorMap(cv2.convertScaleAbs(depth_img, alpha=0.03), cv2.COLORMAP_JET)
+                    small = cv2.resize(dv, (dv.shape[1]//4, dv.shape[0]//4))
+                    display[10:10+small.shape[0], -small.shape[1]-10:-10] = small
+                
+                cv2.imshow('First Can Search - LIDAR', display)
+                cv2.waitKey(1)
+            
             # Log depth/LIDAR info for detected objects
-            if dets:
-                cans = [d for d in dets if d.is_can]
-                if cans:
-                    best_can = get_best_can(dets)
-                    if best_can and hasattr(best_can, 'depth_m') and best_can.depth_m > 0:
-                        depth_cm = best_can.depth_m * 100
-                        horiz_cm = get_horizontal_distance(depth_cm)
-                        print(f"[LIDAR] Can detected: depth={depth_cm:.1f}cm, horizontal={horiz_cm:.1f}cm ({horiz_cm/2.54:.1f}in)")
+            cans = [d for d in dets if d.is_can]
+            if cans:
+                best_can = get_best_can(dets)
+                if best_can and hasattr(best_can, 'depth_m') and best_can.depth_m > 0:
+                    depth_cm = best_can.depth_m * 100
+                    horiz_cm = get_horizontal_distance(depth_cm)
+                    print(f"[LIDAR] Can detected: depth={depth_cm:.1f}cm, horizontal={horiz_cm:.1f}cm ({horiz_cm/2.54:.1f}in)")
             
             can = get_best_can(dets)
             if can:
@@ -416,40 +474,43 @@ class FindFirstCanStrategy(BaseStrategy):
                 if clear:
                     self.first_can_color = can.class_name.replace('_can', '')
                     self.motor.stop()  # Stop forward movement when can found
+                    print(f"[SEARCH] Can found! Color: {self.first_can_color}")
                     break
-                no_can_count = 0  # Reset counter when can found
-            else:
-                no_can_count += 1
             
-            # Move forward continuously while no can is detected
-            # Only turn if we've moved forward many times without seeing a can
+            # PRIORITY: Move forward continuously, only turn rarely
             if forward_count < SEARCH_FORWARD_BEFORE_TURN:
-                # Move forward continuously
+                # Move forward continuously - this is the main behavior
                 self.motor.drive_forward_continuous(SEARCH_FORWARD_SPEED, 0)
                 forward_count += 1
                 time.sleep(FRAME_PROCESS_DELAY)
             else:
-                # After moving forward many times, do a reasonable turn to scan
+                # Only after moving forward MANY times (20), do a quick scan
+                print(f"[SEARCH] Moved forward {forward_count} times, doing quick scan...")
                 self.motor.stop()
                 forward_count = 0
-                no_can_count = 0
                 
-                # Quick scan: turn left, check, turn right, check, return to center
-                for angle in [SEARCH_TURN_ANGLE, -SEARCH_TURN_ANGLE * 2]:
+                # Quick scan: turn left 30°, check, turn right 30°, check, return to center
+                for angle in [SEARCH_TURN_ANGLE, -SEARCH_TURN_ANGLE]:
                     img, dets, blues = self._search_pattern_turn(angle)
                     can = get_best_can(dets) if img is not None else None
                     if can:
                         clear, _ = self._check_path_clear(blues, can, APPROACH_PATH_MARGIN_INCHES)
                         if clear:
                             self.first_can_color = can.class_name.replace('_can', '')
+                            self.motor.stop()
+                            print(f"[SEARCH] Can found during scan! Color: {self.first_can_color}")
                             break
                     if self.first_can_color:
                         break
                 
                 # Return to forward direction
                 if not self.first_can_color:
-                    self.motor.turn(SEARCH_TURN_ANGLE)  # Return to forward
+                    self.motor.turn(-SEARCH_TURN_ANGLE)  # Return to forward (net 0°)
                     time.sleep(TURN_SETTLE_DELAY)
+                    print("[SEARCH] Scan complete, resuming forward movement...")
+        
+        if self.show_display:
+            cv2.destroyWindow('First Can Search - LIDAR')
         
         if self.first_can_color is None:
             return {'success': False, 'reason': 'No can found after maximum search attempts'}
