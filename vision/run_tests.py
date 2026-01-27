@@ -122,7 +122,14 @@ class TestRunner:
         if safe: self.log(f"Safe, blue at {dist*100:.0f}cm")
         else:
             self.log(f"Blue at {dist*100:.0f}cm! Avoiding")
-            self.motor.move(-6); self.motor.turn(90)
+            # Ensure motors are stopped and power supply has recovered
+            self.motor.stop()
+            time.sleep(0.2)
+            self.motor.move(-6)
+            time.sleep(0.2)  # Recovery delay before turn
+            self.motor.stop()
+            time.sleep(0.1)
+            self.motor.turn(90)
 
     def t7(self):
         print("\n=== [7] Grab Sequence ===")
@@ -147,8 +154,9 @@ class TestRunner:
         self.motor.stop()
         time.sleep(0.1)
         time.sleep(0.5); self.claw.open(); time.sleep(0.5); self.claw.close(); time.sleep(0.5)
-        # Additional recovery delay after closing
-        time.sleep(0.3)
+        # Extended recovery delay after closing to ensure power supply stabilizes
+        # This is critical for subsequent motor operations (turns, moves)
+        time.sleep(0.5)
         self.can_color = t.class_name.replace('_can', '')
         self.log(f"Grabbed {self.can_color}!")
         return True
@@ -184,20 +192,39 @@ class TestRunner:
             if t and t.confidence >= MIN_CONFIDENCE:
                 self.log(f"Found {t.class_name}"); return True
             safe, _ = self.blue_safe(blues)
-            if not safe: self.motor.move(-6); self.motor.turn(90); continue
+            if not safe: 
+                self.motor.stop()
+                time.sleep(0.2)
+                self.motor.move(-6)
+                time.sleep(0.2)
+                self.motor.stop()
+                time.sleep(0.1)
+                self.motor.turn(90)
+                continue
+            self.motor.stop()
+            time.sleep(0.2)
             self.motor.move(6); time.sleep(0.2)
+            self.motor.stop()
+            time.sleep(0.1)
             self.motor.turn(30); time.sleep(0.2)
             img, dets, _ = self.frame()
             if img is not None and get_best_can(dets): return True
+            self.motor.stop()
+            time.sleep(0.1)
             self.motor.turn(-60); time.sleep(0.2)
             img, dets, _ = self.frame()
             if img is not None and get_best_can(dets): return True
+            self.motor.stop()
+            time.sleep(0.1)
             self.motor.turn(30)
         self.log("Not found"); return False
 
     def t9(self):
         print("\n=== [9] Find Zone ===")
         self.abort = False
+        # Ensure motors are stopped and power supply has recovered (especially after grab)
+        self.motor.stop()
+        time.sleep(0.3)  # Recovery delay - critical if called after t7 (grab)
         color = self.can_color or 'green'
         self.log(f"Looking for {color}_zone")
         for _ in range(12):
@@ -209,6 +236,9 @@ class TestRunner:
             zones = [d for d in dets if d.is_zone and color in d.class_name and d.depth_m > 0]
             if zones:
                 self.log(f"Found {zones[0].class_name}"); return True
+            # Ensure motors are stopped before each turn
+            self.motor.stop()
+            time.sleep(0.1)
             self.motor.turn(30); time.sleep(0.3)
         self.log("Zone not found"); return False
 
