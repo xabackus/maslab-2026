@@ -342,30 +342,56 @@ class TestRunner:
                     self.log(f"Found {t.class_name}, approaching...")
                     return self.t5()  # Automatically approach the can
             
-            # Scan left and right
-            self.motor.turn(30); time.sleep(0.2)
-            img, dets, _ = self.frame()
-            if img is not None:
-                if dets is None:
-                    dets = []
-                t = get_best_can(dets)
-                if t and t.confidence >= MIN_CONFIDENCE:
-                    self.log(f"Found {t.class_name}, approaching...")
-                    return self.t5()  # Automatically approach the can
-            self.motor.stop()
-            time.sleep(0.1)
-            self.motor.turn(-60); time.sleep(0.2)
-            img, dets, _ = self.frame()
-            if img is not None:
-                if dets is None:
-                    dets = []
-                t = get_best_can(dets)
-                if t and t.confidence >= MIN_CONFIDENCE:
-                    self.log(f"Found {t.class_name}, approaching...")
-                    return self.t5()  # Automatically approach the can
-            self.motor.stop()
-            time.sleep(0.1)
-            self.motor.turn(30)
+            # Sharp turn search pattern: turn 90+ degrees, wait, check, repeat until can found
+            # This creates a rotating search pattern - robot turns sharply and checks each direction
+            self.log("Starting sharp turn search pattern...")
+            turn_angle = 90  # Sharp 90 degree turns
+            total_turned = 0
+            max_total_turn = 360  # Don't turn more than full circle
+            turn_count = 0
+            max_turns = 8  # Maximum number of turns per forward movement
+            turn_direction = 1  # Alternate: 1 = CCW, -1 = CW
+            
+            while turn_count < max_turns and total_turned < max_total_turn:
+                if self.abort:
+                    return False
+                
+                # Stop and ensure motors are ready
+                self.motor.stop()
+                time.sleep(0.2)
+                
+                # Perform sharp turn (90+ degrees) - alternate direction for better coverage
+                current_turn = turn_angle * turn_direction
+                self.log(f"Sharp turn {turn_count+1}: {current_turn}deg (total: {total_turned}deg)")
+                actual_turn = self.motor.turn(current_turn)
+                total_turned += abs(actual_turn)
+                turn_count += 1
+                
+                # Wait a little for robot to settle after turn (important for angled/tilted position)
+                # Robot needs time to stabilize in its new angled orientation
+                self.log("Waiting for robot to settle after turn...")
+                time.sleep(0.6)  # Wait for robot to stabilize in new angled position
+                
+                # Check for cans after turn and wait
+                img, dets, _ = self.frame()
+                if img is not None:
+                    if dets is None:
+                        dets = []
+                    t = get_best_can(dets)
+                    if t and t.confidence >= MIN_CONFIDENCE:
+                        self.log(f"Found {t.class_name} after turn, approaching...")
+                        return self.t5()  # Automatically approach the can
+                
+                # Alternate turn direction for next turn (creates back-and-forth scanning)
+                # This helps cover area more efficiently
+                turn_direction *= -1
+                
+                # Optionally increase turn angle slightly for spiral effect
+                if turn_count % 4 == 0:
+                    turn_angle = min(110, turn_angle + 5)  # Gradually increase up to 110 degrees
+            
+            # Completed search pattern without finding can
+            self.log(f"Completed {turn_count} turns ({total_turned}deg total) without finding can")
         self.log("Not found"); return False
 
     def t9(self):
