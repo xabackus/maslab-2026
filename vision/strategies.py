@@ -104,11 +104,13 @@ MOTOR_STOP_DELAY = 0.2
 
 APPROACH_PATH_MARGIN_INCHES = 2.0
 
-SEARCH_FORWARD_SPEED = 15
-SEARCH_TURN_ANGLE = 45
-SEARCH_MOVE_DISTANCE = 6
+SEARCH_FORWARD_SPEED = 20  # Speed for continuous forward movement
+SEARCH_TURN_ANGLE = 30  # Reduced from 45 - smaller turns
+SEARCH_MOVE_DISTANCE = 6  # Small forward increments during continuous search
 SEARCH_BACKUP_DISTANCE = 12
 MAX_SEARCH_ATTEMPTS = 20
+SEARCH_FORWARD_BEFORE_TURN = 5  # Move forward N times before doing search pattern (increased)
+SEARCH_CONTINUOUS_FORWARD_TIME = 2.0  # Move forward continuously for N seconds before checking
 
 MULTI_CAN_BACKUP_DISTANCE_INCHES = 18
 MULTI_CAN_SEARCH_TURN_ANGLE = 30
@@ -380,13 +382,17 @@ class FindFirstCanStrategy(BaseStrategy):
     def _execute(self) -> Dict:
         """Execute find first can strategy."""
         search_loops = 0
-        max_search_loops = 100
+        max_search_loops = 200  # Increased since we're moving forward more
+        forward_count = 0  # Track forward movements before turning
+        no_can_count = 0  # Track consecutive frames without can
         
         while search_loops < max_search_loops:
             search_loops += 1
             
             if not self.blue_guard.is_safe_to_advance():
                 self._handle_blue_boundary()
+                forward_count = 0  # Reset after handling boundary
+                no_can_count = 0
                 continue
             
             img, dets, blues = self._get_frame()
@@ -394,29 +400,77 @@ class FindFirstCanStrategy(BaseStrategy):
                 time.sleep(FRAME_PROCESS_DELAY)
                 continue
             
+            # Log depth/LIDAR info for detected objects
+            if dets:
+                cans = [d for d in dets if d.is_can]
+                if cans:
+                    best_can = get_best_can(dets)
+                    if best_can and hasattr(best_can, 'depth_m') and best_can.depth_m > 0:
+                        depth_cm = best_can.depth_m * 100
+                        horiz_cm = get_horizontal_distance(depth_cm)
+                        print(f"[LIDAR] Can detected: depth={depth_cm:.1f}cm, horizontal={horiz_cm:.1f}cm ({horiz_cm/2.54:.1f}in)")
+            
             can = get_best_can(dets)
             if can:
                 clear, _ = self._check_path_clear(blues, can, APPROACH_PATH_MARGIN_INCHES)
                 if clear:
                     self.first_can_color = can.class_name.replace('_can', '')
+                    self.motor.stop()  # Stop forward movement when can found
                     break
+                no_can_count = 0  # Reset counter when can found
+            else:
+                no_can_count += 1
             
-            for angle in [30, -60, 30]:
-                img, dets, blues = self._search_pattern_turn(angle)
-                can = get_best_can(dets) if img is not None else None
-                if can:
-                    clear, _ = self._check_path_clear(blues, can, APPROACH_PATH_MARGIN_INCHES)
-                    if clear:
-                        self.first_can_color = can.class_name.replace('_can', '')
+            # Move forward continuously while no can is detected
+            # Only turn if we've moved forward many times without seeing a can
+            if forward_count < SEARCH_FORWARD_BEFORE_TURN:
+                # Move forward continuously
+                self.motor.drive_forward_continuous(SEARCH_FORWARD_SPEED, 0)
+                forward_count += 1
+                time.sleep(FRAME_PROCESS_DELAY)
+            else:
+                # After moving forward many times, do a reasonable turn to scan
+                self.motor.stop()
+                forward_count = 0
+                no_can_count = 0
+                
+                # Quick scan: turn left, check, turn right, check, return to center
+                for angle in [SEARCH_TURN_ANGLE, -SEARCH_TURN_ANGLE * 2]:
+                    img, dets, blues = self._search_pattern_turn(angle)
+                    can = get_best_can(dets) if img is not None else None
+                    if can:
+                        clear, _ = self._check_path_clear(blues, can, APPROACH_PATH_MARGIN_INCHES)
+                        if clear:
+                            self.first_can_color = can.class_name.replace('_can', '')
+                            break
+                    if self.first_can_color:
                         break
-                if self.first_can_color:
-                    break
-            
-            self.motor.drive_forward_continuous(SEARCH_FORWARD_SPEED, 0)
-            time.sleep(FRAME_PROCESS_DELAY)
+                
+                # Return to forward direction
+                if not self.first_can_color:
+                    self.motor.turn(SEARCH_TURN_ANGLE)  # Return to forward
+                    time.sleep(TURN_SETTLE_DELAY)
         
         if self.first_can_color is None:
             return {'success': False, 'reason': 'No can found after maximum search attempts'}
+        
+        # Re-acquire can detection for approach
+        img, dets, blues = self._get_frame()
+        can = get_best_can(dets) if img is not None else None
+        if can is None:
+            return {'success': False, 'reason': 'Lost can detection before approach'}
+        
+        # Log initial depth/LIDAR reading
+        if hasattr(can, 'depth_m') and can.depth_m > 0:
+            depth_cm = can.depth_m * 100
+            horiz_cm = get_horizontal_distance(depth_cm)
+            print(f"[LIDAR] Approaching can: depth={depth_cm:.1f}cm, horizontal={horiz_cm:.1f}cm ({horiz_cm/2.54:.1f}in)")
+        elif hasattr(self.camera, 'get_horizontal_distance'):
+            x, y, w, h = can.bbox
+            px, py = x + w // 2, y + h // 2
+            horiz_cm = self.camera.get_horizontal_distance(px, py)
+            if horiz_cm > 0:
+                print(f"[LIDAR] Approaching can (LIDAR): horizontal={horiz_cm:.1f}cm ({horiz_cm/2.54:.1f}in)")
         
         success, final_dist, msg = approach_can_iterative(
             can, 
@@ -426,6 +480,8 @@ class FindFirstCanStrategy(BaseStrategy):
             offset_inches=CAMERA_TO_FRONT_OFFSET_INCHES,
             close_threshold_inches=APPROACH_CLOSE_THRESHOLD_INCHES
         )
+        
+        print(f"[LIDAR] Approach complete: final_distance={final_dist:.1f}in, success={success}")
         
         if not success:
             return {'success': False, 'reason': msg, 'can_color': self.first_can_color}
@@ -547,16 +603,22 @@ class FindMatchingCansStrategy(BaseStrategy):
                     
                     break
             
-            for angle in [SEARCH_TURN_ANGLE, -SEARCH_TURN_ANGLE * 2, SEARCH_TURN_ANGLE]:
-                img, dets, blues = self._search_pattern_turn(angle)
-                matching_can = self._find_matching_can(dets) if img is not None else None
-                if matching_can:
-                    clear, _ = self._check_path_clear(blues, matching_can, APPROACH_PATH_MARGIN_INCHES)
-                    if clear:
-                        break
-            
+            # Move forward more before turning
             self.motor.move(SEARCH_MOVE_DISTANCE)
-            time.sleep(TURN_SETTLE_DELAY)
+            time.sleep(FRAME_PROCESS_DELAY)
+            
+            # Only turn occasionally, not every loop
+            if search_attempts % 3 == 0:  # Turn every 3rd attempt
+                for angle in [SEARCH_TURN_ANGLE, -SEARCH_TURN_ANGLE]:
+                    img, dets, blues = self._search_pattern_turn(angle)
+                    matching_can = self._find_matching_can(dets) if img is not None else None
+                    if matching_can:
+                        clear, _ = self._check_path_clear(blues, matching_can, APPROACH_PATH_MARGIN_INCHES)
+                        if clear:
+                            break
+                # Return to forward
+                self.motor.turn(-SEARCH_TURN_ANGLE)
+                time.sleep(TURN_SETTLE_DELAY)
         
         return {
             'success': self.cans_grabbed >= self.target_count,
