@@ -3,7 +3,6 @@
 Find exact claw open/close positions by testing small increments.
 Moves servo in small steps to find minimum positions where claw actually opens/closes.
 """
-
 import time
 from raven import Raven
 
@@ -13,8 +12,16 @@ DELAY = 0.3    # Wait time between positions
 
 def test_range(start, end, step, direction_name):
     """Test positions from start to end, return first position that works."""
-    raven = Raven()
     print(f"\n=== Testing {direction_name} positions from {start} to {end} ===")
+    print("Initializing Raven...")
+    try:
+        raven = Raven()
+        print(f"✓ Raven initialized successfully")
+        print(f"✓ Servo channel: {SERVO_CHANNEL}")
+    except Exception as e:
+        print(f"✗ ERROR initializing Raven: {e}")
+        return None
+    
     print("Watch the claw and press ENTER when it's fully open/closed")
     print("Press 's' to skip this position, 'q' to quit\n")
     
@@ -22,7 +29,11 @@ def test_range(start, end, step, direction_name):
     
     for pos in positions:
         print(f"Setting to {pos} degrees...", end=" ", flush=True)
-        raven.set_servo_position(SERVO_CHANNEL, pos)
+        try:
+            raven.set_servo_position(SERVO_CHANNEL, pos)
+            print(f"[Command sent]", end=" ")
+        except Exception as e:
+            print(f"[ERROR: {e}]", end=" ")
         time.sleep(DELAY)
         
         response = input("Did it work? (Enter=yes, s=skip, q=quit): ").strip().lower()
@@ -71,16 +82,26 @@ def find_minimum_positions():
 
 def test_specific_positions():
     """Test specific positions quickly."""
-    raven = Raven()
-    positions = [-90, -80, -70, -60, -50, -40, -30, 0, 30, 40, 50, 60, 70, 80, 90]
-    
     print("\n=== Quick Test: Common Positions ===")
+    print("Initializing Raven...")
+    try:
+        raven = Raven()
+        print(f"✓ Raven initialized, channel: {SERVO_CHANNEL}")
+    except Exception as e:
+        print(f"✗ ERROR: {e}")
+        return
+    
+    positions = [-90, -80, -70, -60, -50, -40, -30, 0, 30, 40, 50, 60, 70, 80, 90]
     print("Testing positions: -90 to 90")
     print("Watch the claw and note which positions work\n")
     
     for pos in positions:
         print(f"Position {pos:3d}: ", end="", flush=True)
-        raven.set_servo_position(SERVO_CHANNEL, pos)
+        try:
+            raven.set_servo_position(SERVO_CHANNEL, pos)
+            print("[sent] ", end="", flush=True)
+        except Exception as e:
+            print(f"[ERROR: {e}] ", end="", flush=True)
         time.sleep(DELAY)
         response = input("Press Enter to continue, 'm' to mark this position: ").strip().lower()
         if response == 'm':
@@ -88,8 +109,15 @@ def test_specific_positions():
 
 def fine_tune_position(base_pos, direction):
     """Fine-tune around a base position in 1-degree steps."""
-    raven = Raven()
     print(f"\n=== Fine-tuning {direction} position around {base_pos} ===")
+    print("Initializing Raven...")
+    try:
+        raven = Raven()
+        print(f"✓ Raven initialized, channel: {SERVO_CHANNEL}")
+    except Exception as e:
+        print(f"✗ ERROR: {e}")
+        return base_pos
+    
     print("Testing ±10 degrees in 1-degree steps")
     print("Press ENTER when position is perfect\n")
     
@@ -97,7 +125,11 @@ def fine_tune_position(base_pos, direction):
     for offset in range(-10, 11, 1):
         pos = base_pos + offset
         print(f"Position {pos:3d}: ", end="", flush=True)
-        raven.set_servo_position(SERVO_CHANNEL, pos)
+        try:
+            raven.set_servo_position(SERVO_CHANNEL, pos)
+            print("[sent] ", end="", flush=True)
+        except Exception as e:
+            print(f"[ERROR: {e}] ", end="", flush=True)
         time.sleep(0.2)
         response = input("(Enter=continue, 'p'=perfect, 'q'=quit): ").strip().lower()
         if response == 'p':
@@ -108,14 +140,58 @@ def fine_tune_position(base_pos, direction):
     
     return base_pos
 
+def hardware_test():
+    """Simple hardware test - verify servo responds."""
+    print("\n=== HARDWARE TEST ===")
+    print("Testing if servo responds to commands...")
+    
+    try:
+        print("1. Creating Raven object...")
+        raven = Raven()
+        print("   ✓ Raven created")
+        
+        print(f"2. Servo channel: {SERVO_CHANNEL}")
+        print(f"   Channel type: {type(SERVO_CHANNEL)}")
+        
+        print("3. Testing position 0 (middle)...")
+        raven.set_servo_position(SERVO_CHANNEL, 0)
+        print("   ✓ Command sent")
+        time.sleep(0.5)
+        
+        print("4. Testing position -45...")
+        raven.set_servo_position(SERVO_CHANNEL, -45)
+        print("   ✓ Command sent")
+        time.sleep(0.5)
+        
+        print("5. Testing position 45...")
+        raven.set_servo_position(SERVO_CHANNEL, 45)
+        print("   ✓ Command sent")
+        time.sleep(0.5)
+        
+        print("\nDid the servo move? If not:")
+        print("  - Check servo wiring (power, ground, signal)")
+        print("  - Check servo channel (try CH1, CH2, CH3, CH4)")
+        print("  - Check if servo is powered")
+        print("  - Try xander's claw.py to verify hardware works")
+        
+    except Exception as e:
+        print(f"\n✗ ERROR: {e}")
+        import traceback
+        traceback.print_exc()
+
 if __name__ == "__main__":
     print("\nChoose test mode:")
+    print("  0. Hardware test (verify servo responds)")
     print("  1. Find minimum positions (step through range)")
     print("  2. Quick test (common positions)")
     print("  3. Fine-tune existing position")
     print("  4. Test open/close cycle")
     
-    choice = input("\nChoice (1-4): ").strip()
+    choice = input("\nChoice (0-4): ").strip()
+    
+    if choice == '0':
+        hardware_test()
+    elif choice == '1':
     
     if choice == '1':
         find_minimum_positions()
@@ -127,18 +203,33 @@ if __name__ == "__main__":
         result = fine_tune_position(base, direction)
         print(f"\nFinal position: {result}")
     elif choice == '4':
-        raven = Raven()
+        print("Initializing Raven...")
+        try:
+            raven = Raven()
+            print(f"✓ Raven initialized, channel: {SERVO_CHANNEL}")
+        except Exception as e:
+            print(f"✗ ERROR: {e}")
+            return
+        
         open_pos = int(input("Open position: ") or "-80")
         close_pos = int(input("Close position: ") or "80")
         print(f"\nTesting open/close cycle: {open_pos} ↔ {close_pos}")
         for i in range(5):
             print(f"\nCycle {i+1}/5:")
-            print(f"  Opening to {open_pos}...")
-            raven.set_servo_position(SERVO_CHANNEL, open_pos)
+            print(f"  Opening to {open_pos}...", end=" ", flush=True)
+            try:
+                raven.set_servo_position(SERVO_CHANNEL, open_pos)
+                print("[sent]")
+            except Exception as e:
+                print(f"[ERROR: {e}]")
             time.sleep(0.5)
             input("  Press Enter to close...")
-            print(f"  Closing to {close_pos}...")
-            raven.set_servo_position(SERVO_CHANNEL, close_pos)
+            print(f"  Closing to {close_pos}...", end=" ", flush=True)
+            try:
+                raven.set_servo_position(SERVO_CHANNEL, close_pos)
+                print("[sent]")
+            except Exception as e:
+                print(f"[ERROR: {e}]")
             time.sleep(0.5)
             input("  Press Enter for next cycle...")
         print("\nDone!")
