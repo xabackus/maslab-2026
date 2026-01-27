@@ -3,10 +3,9 @@
 import numpy as np
 from config import (FRAME_WIDTH, FRAME_HEIGHT, MIN_CONFIDENCE,
                     BBOX_MARGIN, MIN_CAN_HEIGHT_PX, MAX_CAN_HEIGHT_PX, CENTER_TOLERANCE_PX,
-                    STEERING_KP, MAX_STEERING, GRAB_DISTANCE_INCHES, DRIVE_SPEED, MIN_DRIVE_SPEED)
+                    STEERING_KP, MAX_STEERING, GRAB_DISTANCE_INCHES, DRIVE_SPEED, MIN_DRIVE_SPEED,
+                    CLAW_REACH_INCHES)
 import time
-
-# Fixed angle cosine for horizontal distance calculation
 HORIZ_COS = 0.52249856471
 
 
@@ -107,6 +106,33 @@ def blue_blocks_path(blues, target):
     return False
 
 
+def _blind_finish(motor, last_robot_front_distance, offset_inches):
+    """Phase 2: Finish approach using encoder-based movement when can is lost.
+    
+    Args:
+        motor: Motor object with move() method
+        last_robot_front_distance: Last known robot front distance to can (inches)
+        offset_inches: Camera-to-front offset
+    
+    Returns:
+        (success: bool, final_distance_inches: float, message: str)
+    """
+    # Calculate remaining distance to move
+    # We want robot front to be at CLAW_REACH_INCHES from can
+    remaining_distance = last_robot_front_distance - CLAW_REACH_INCHES
+    
+    if remaining_distance <= 0:
+        # Already close enough
+        return True, last_robot_front_distance, f"Already close enough (robot front: {last_robot_front_distance:.1f}in)"
+    
+    # Move remaining distance using encoder-based movement
+    # This is accurate even without visual feedback
+    actual_move = motor.move(remaining_distance)
+    final_distance = last_robot_front_distance - actual_move
+    
+    return True, final_distance, f"Blind finish: moved {actual_move:.1f}in, final distance: {final_distance:.1f}in"
+
+
 def approach_can_iterative(det, camera, motor, frame_func, offset_inches=1.3, max_iterations=3, close_threshold_inches=2.0):
     """Approach a can using continuous visual servoing (based on xander's pattern).
     
@@ -135,11 +161,16 @@ def approach_can_iterative(det, camera, motor, frame_func, offset_inches=1.3, ma
     # Track original can color for re-detection
     original_can_color = det.class_name if det.is_can else None
     
+    # Track last known distance for blind finish phase
+    last_robot_front_distance = None
+    
     # Visual servoing loop - continuously drive forward while correcting
     loop_count = 0
     max_loops = 200  # Safety limit (200 * 0.05s = 10 seconds max)
     lost_frames = 0
     max_lost_frames = 5
+    consecutive_can_loss = 0
+    max_consecutive_can_loss = 3  # Allow a few frames of can loss before blind finish
     
     while loop_count < max_loops:
         loop_count += 1
@@ -150,6 +181,9 @@ def approach_can_iterative(det, camera, motor, frame_func, offset_inches=1.3, ma
             lost_frames += 1
             if lost_frames >= max_lost_frames:
                 motor.stop()
+                # Try blind finish if we have last known distance
+                if last_robot_front_distance is not None and last_robot_front_distance <= 20.0:
+                    return _blind_finish(motor, last_robot_front_distance, offset_inches)
                 return False, 0, "Lost camera feed"
             time.sleep(0.05)
             continue
@@ -172,9 +206,22 @@ def approach_can_iterative(det, camera, motor, frame_func, offset_inches=1.3, ma
                     break
         
         if new_det is None:
-            motor.stop()
-            return False, 0, "Lost sight of can"
+            consecutive_can_loss += 1
+            # If we've lost can for a few frames and have last known distance, try blind finish
+            if consecutive_can_loss >= max_consecutive_can_loss:
+                motor.stop()
+                if last_robot_front_distance is not None and last_robot_front_distance <= 20.0:
+                    return _blind_finish(motor, last_robot_front_distance, offset_inches)
+                return False, 0, "Lost sight of can"
+            # Continue driving forward for a bit in case can reappears
+            if last_robot_front_distance is not None:
+                error_inches = last_robot_front_distance - close_threshold_inches
+                base_speed = max(MIN_DRIVE_SPEED, min(DRIVE_SPEED, error_inches * 2))
+                motor.drive_forward_continuous(base_speed, 0)  # No steering correction
+            time.sleep(0.05)
+            continue
         
+        consecutive_can_loss = 0
         det = new_det
         
         # Use center pixel of bbox for distance measurement
@@ -207,6 +254,9 @@ def approach_can_iterative(det, camera, motor, frame_func, offset_inches=1.3, ma
         # Account for camera-to-front offset
         # Camera is offset_inches in front of robot front, so robot front distance is horiz_in - offset_inches
         robot_front_distance = horiz_in - offset_inches
+        
+        # Track last known distance for blind finish phase
+        last_robot_front_distance = robot_front_distance
         
         # Check if close enough to grab (robot front should be at close_threshold_inches)
         if robot_front_distance <= close_threshold_inches:
