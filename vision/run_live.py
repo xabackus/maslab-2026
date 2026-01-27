@@ -2,9 +2,8 @@
 Live Detection [YOLO (7 classes) + HSV (blue boundary) with RealSense depth]
 
 Usage: python3 run_live.py [--test image] [--model weights.pt]
-Keys: q=quit, s=save, SPACE=pause, d=depth, CLICK=info
+Keys: q=quit, s=save, SPACE=pause, d=depth, m=move, g=grab, o=open, CLICK=info
 """
-
 import cv2
 import time
 import argparse
@@ -12,7 +11,7 @@ from config import FRAME_WIDTH, FRAME_HEIGHT, CAMERA_HEIGHT_CM, CLAW_REACH_INCHE
 from depth import RealSenseCamera
 from yolo import YOLODetector
 from hsv import BlueBoundaryDetector
-from utils import get_horizontal_distance, is_ready_to_measure, get_bottom_midpoint_depth
+from utils import get_horizontal_distance, is_ready_to_measure
 
 
 class LiveDetector:
@@ -69,14 +68,18 @@ class LiveDetector:
         cv2.circle(display, (bmx, bmy), 6, (255, 0, 255), -1)
         cv2.circle(display, (bmx, bmy), 6, (255, 255, 255), 2)
         depth_center_cm = target.depth_m * 100
-        depth_bottom_m = get_bottom_midpoint_depth(target, self.camera)
-        depth_bottom_cm = depth_bottom_m * 100
-        horiz_cm = get_horizontal_distance(depth_bottom_cm)
+        # Use detection depth if available, otherwise get depth at center pixel
+        if hasattr(target, 'depth_m') and target.depth_m > 0:
+            depth_m = target.depth_m
+        else:
+            depth_m = self.camera.get_depth(bmx, bmy)
+        depth_cm = depth_m * 100
+        horiz_cm = get_horizontal_distance(depth_cm)
         horiz_in = horiz_cm / 2.54
         dh, dw = display.shape[:2]
         cv2.rectangle(display, (0, dh - 85), (dw, dh), (30, 30, 30), -1)
         cv2.putText(display, f"TARGET: {target.class_name} {target.confidence:.0%} | h={h}px", (10, dh-65), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255,255,255), 1)
-        cv2.putText(display, f"Center:{depth_center_cm:.1f}cm | Bottom:{depth_bottom_cm:.1f}cm | Horiz:{horiz_cm:.1f}cm ({horiz_in:.1f}in)", (10, dh-45), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0,255,255), 1)
+        cv2.putText(display, f"Center:{depth_center_cm:.1f}cm | Depth:{depth_cm:.1f}cm | Horiz:{horiz_cm:.1f}cm ({horiz_in:.1f}in)", (10, dh-45), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0,255,255), 1)
         cv2.putText(display, f"Status: {reason}", (10, dh-25), cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)
         if ready and horiz_in > CLAW_REACH_INCHES:
             cv2.putText(display, f"Press 'm' to move {horiz_in - CLAW_REACH_INCHES:.1f}in", (10, dh-5), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0,255,0), 1)
@@ -88,7 +91,13 @@ class LiveDetector:
         ready, reason = is_ready_to_measure(target)
         if not ready:
             self.status_msg = f"Not ready: {reason}"; return
-        depth_m = get_bottom_midpoint_depth(target, self.camera)
+        # Use detection depth if available, otherwise get depth at center pixel
+        if hasattr(target, 'depth_m') and target.depth_m > 0:
+            depth_m = target.depth_m
+        else:
+            x, y, w, h = target.bbox
+            px, py = x + w // 2, y + h // 2
+            depth_m = self.camera.get_depth(px, py)
         if depth_m <= 0:
             self.status_msg = "Invalid depth!"; return
         horiz_in = get_horizontal_distance(depth_m * 100) / 2.54
@@ -161,6 +170,7 @@ def test_on_image(path, model_path=None):
     for d in yd: print(f"  {d.class_name}: {d.confidence:.0%}")
     cv2.imshow('Test', hsv.draw(yolo.draw(img)))
     cv2.waitKey(0); cv2.destroyAllWindows()
+
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
