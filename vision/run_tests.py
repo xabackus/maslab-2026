@@ -249,7 +249,8 @@ class TestRunner:
                     dets = []
                 t = get_best_can(dets)
                 if t and t.confidence >= MIN_CONFIDENCE:
-                    self.log(f"Found {t.class_name}"); return True
+                    self.log(f"Found {t.class_name}, approaching...")
+                    return self.t5()  # Automatically approach the can
             
             # Scan left and right
             self.motor.turn(30); time.sleep(0.2)
@@ -259,7 +260,8 @@ class TestRunner:
                     dets = []
                 t = get_best_can(dets)
                 if t and t.confidence >= MIN_CONFIDENCE:
-                    self.log(f"Found {t.class_name}"); return True
+                    self.log(f"Found {t.class_name}, approaching...")
+                    return self.t5()  # Automatically approach the can
             self.motor.stop()
             time.sleep(0.1)
             self.motor.turn(-60); time.sleep(0.2)
@@ -269,7 +271,8 @@ class TestRunner:
                     dets = []
                 t = get_best_can(dets)
                 if t and t.confidence >= MIN_CONFIDENCE:
-                    self.log(f"Found {t.class_name}"); return True
+                    self.log(f"Found {t.class_name}, approaching...")
+                    return self.t5()  # Automatically approach the can
             self.motor.stop()
             time.sleep(0.1)
             self.motor.turn(30)
