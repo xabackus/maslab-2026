@@ -47,22 +47,41 @@ class TestRunner:
     # Level 1: Unit
     def t1(self):
         print("\n=== [1] Claw Open ===")
-        self.claw.open(); self.log("Opened")
+        # Stop motors before opening claw
+        self.motor.stop()
+        time.sleep(0.1)
+        self.claw.open()
+        time.sleep(0.2)  # Recovery delay
+        self.log("Opened")
 
     def t2(self):
         print("\n=== [2] Claw Close ===")
-        self.claw.close(); self.log("Closed")
+        # Stop motors before closing to prevent voltage sag
+        self.motor.stop()
+        time.sleep(0.1)
+        self.claw.close()
+        time.sleep(0.2)  # Recovery delay after closing
+        self.log("Closed")
 
     def t3(self):
         print("\n=== [3] Motor Fwd 6in ===")
+        # Ensure motors are stopped and power supply has recovered
+        self.motor.stop()
+        time.sleep(0.2)  # Recovery delay after any claw operations
         self.log(f"Moved {self.motor.move(6):.1f}in")
 
     def t3b(self):
         print("\n=== [B] Motor Backward 6in ===")
+        # Ensure motors are stopped and power supply has recovered
+        self.motor.stop()
+        time.sleep(0.2)  # Recovery delay after any claw operations
         self.log(f"Moved {self.motor.move(-6):.1f}in")
 
     def t4(self):
         print("\n=== [4] Motor Turn 90 ===")
+        # Ensure motors are stopped and power supply has recovered
+        self.motor.stop()
+        time.sleep(0.2)  # Recovery delay after any claw operations
         self.log(f"Turned {self.motor.turn(90):.1f}deg")
 
     # Level 2: Integration
@@ -119,7 +138,12 @@ class TestRunner:
         self.log(f"Dist: {h_in:.1f}in")
         move = h_in - CLAW_REACH_INCHES
         if move > 1: self.motor.move(move); time.sleep(0.3)
+        # Stop motors before claw operation to prevent voltage sag
+        self.motor.stop()
+        time.sleep(0.1)
         time.sleep(0.5); self.claw.open(); time.sleep(0.5); self.claw.close(); time.sleep(0.5)
+        # Additional recovery delay after closing
+        time.sleep(0.3)
         self.can_color = t.class_name.replace('_can', '')
         self.log(f"Grabbed {self.can_color}!")
         return True
@@ -198,8 +222,16 @@ class TestRunner:
         zones = [d for d in dets if d.is_zone and self.can_color in d.class_name and d.depth_m > 0]
         if zones:
             h_in = get_horizontal_distance(zones[0].depth_m * 100) / 2.54
-            if h_in > 6: self.motor.move(h_in - 6); time.sleep(0.3)
-        self.claw.open(); time.sleep(0.5); self.motor.move(-6)
+            if h_in > 6: 
+                self.motor.stop()
+                time.sleep(0.2)
+                self.motor.move(h_in - 6); time.sleep(0.3)
+        # Stop motors before opening claw, then add recovery delay
+        self.motor.stop()
+        time.sleep(0.1)
+        self.claw.open(); time.sleep(0.5)
+        time.sleep(0.2)  # Recovery delay after claw operation
+        self.motor.move(-6)
         self.log("COMPLETE!"); return True
 
     def run(self):
