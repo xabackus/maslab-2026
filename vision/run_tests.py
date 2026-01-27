@@ -402,9 +402,35 @@ class TestRunner:
         self.motor.stop()
         time.sleep(0.2)
         
-        # Move forward quickly - use longer distance for speed
-        self.log("Moving forward quickly (30 inches)...")
-        self.motor.move(30)  # Fast initial movement
+        # Move forward quickly at higher speed using drive_forward_continuous
+        # Reset encoders for distance tracking
+        self.motor._init()
+        self.motor._raven.set_motor_encoder(self.motor._L, 0)
+        self.motor._raven.set_motor_encoder(self.motor._R, 0)
+        
+        target_inches = 30
+        # Calculate COUNTS_PER_INCH (same as motor.py)
+        import math
+        from config import WHEEL_DIAMETER_INCHES, ENCODER_COUNTS_PER_REV
+        COUNTS_PER_INCH = ENCODER_COUNTS_PER_REV / (math.pi * WHEEL_DIAMETER_INCHES)
+        target_counts = target_inches * COUNTS_PER_INCH
+        fast_speed = 45  # Higher speed for fast initial movement (default is 20)
+        
+        self.log(f"Moving forward quickly ({target_inches} inches at speed {fast_speed})...")
+        
+        # Drive forward at high speed until target distance reached
+        while True:
+            left_counts = abs(self.motor._raven.get_motor_encoder(self.motor._L))
+            right_counts = abs(self.motor._raven.get_motor_encoder(self.motor._R))
+            avg_counts = (left_counts + right_counts) / 2
+            
+            if avg_counts >= target_counts:
+                break
+            
+            # Drive forward at high speed with encoder-based straight-line correction
+            self.motor.drive_forward_continuous(fast_speed, 0)  # No visual steering, just encoder correction
+            time.sleep(0.01)
+        
         self.motor.stop()
         time.sleep(0.3)
         
@@ -436,6 +462,10 @@ class TestRunner:
         
         # Phase 3: Lock on and center the can perfectly
         self.log("Phase 3: Locking on and centering can...")
+        # Reset encoders before alignment to ensure clean baseline for approach
+        self.motor._init()
+        self.motor._raven.set_motor_encoder(self.motor._L, 0)
+        self.motor._raven.set_motor_encoder(self.motor._R, 0)
         # Use aggressive alignment to get can perfectly centered
         aligned = self.align_straight_line(t, max_attempts=12, threshold_px=5)
         
