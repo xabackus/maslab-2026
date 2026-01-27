@@ -1,4 +1,4 @@
-
+#!/usr/bin/env python3
 """
 Find exact claw open/close positions by testing small increments.
 Moves servo in small steps to find minimum positions where claw actually opens/closes.
@@ -192,8 +192,6 @@ if __name__ == "__main__":
     if choice == '0':
         hardware_test()
     elif choice == '1':
-    
-    if choice == '1':
         find_minimum_positions()
     elif choice == '2':
         test_specific_positions()
@@ -209,30 +207,30 @@ if __name__ == "__main__":
             print(f"✓ Raven initialized, channel: {SERVO_CHANNEL}")
         except Exception as e:
             print(f"✗ ERROR: {e}")
-            return
-        
-        open_pos = int(input("Open position: ") or "-80")
-        close_pos = int(input("Close position: ") or "80")
-        print(f"\nTesting open/close cycle: {open_pos} ↔ {close_pos}")
-        for i in range(5):
-            print(f"\nCycle {i+1}/5:")
-            print(f"  Opening to {open_pos}...", end=" ", flush=True)
-            try:
-                raven.set_servo_position(SERVO_CHANNEL, open_pos)
-                print("[sent]")
-            except Exception as e:
-                print(f"[ERROR: {e}]")
-            time.sleep(0.5)
-            input("  Press Enter to close...")
-            print(f"  Closing to {close_pos}...", end=" ", flush=True)
-            try:
-                raven.set_servo_position(SERVO_CHANNEL, close_pos)
-                print("[sent]")
-            except Exception as e:
-                print(f"[ERROR: {e}]")
-            time.sleep(0.5)
-            input("  Press Enter for next cycle...")
-        print("\nDone!")
+            print("Cannot continue without Raven initialization")
+        else:
+            open_pos = int(input("Open position: ") or "-80")
+            close_pos = int(input("Close position: ") or "80")
+            print(f"\nTesting open/close cycle: {open_pos} ↔ {close_pos}")
+            for i in range(5):
+                print(f"\nCycle {i+1}/5:")
+                print(f"  Opening to {open_pos}...", end=" ", flush=True)
+                try:
+                    raven.set_servo_position(SERVO_CHANNEL, open_pos)
+                    print("[sent]")
+                except Exception as e:
+                    print(f"[ERROR: {e}]")
+                time.sleep(0.5)
+                input("  Press Enter to close...")
+                print(f"  Closing to {close_pos}...", end=" ", flush=True)
+                try:
+                    raven.set_servo_position(SERVO_CHANNEL, close_pos)
+                    print("[sent]")
+                except Exception as e:
+                    print(f"[ERROR: {e}]")
+                time.sleep(0.5)
+                input("  Press Enter for next cycle...")
+            print("\nDone!")
     else:
         print("Invalid choice")
 
