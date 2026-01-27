@@ -192,10 +192,17 @@ def approach_can_iterative(det, camera, motor, frame_func, offset_inches=1.3, ma
         if horiz_in <= close_threshold_inches:
             return True, horiz_in, f"Close enough ({horiz_in:.1f}in)"
         
-        # Calculate move distance: move 70% of remaining distance on first iteration,
-        # then 90% on subsequent iterations (more aggressive as we get closer)
-        move_ratio = 0.7 if iteration == 0 else 0.9
-        move_dist = (horiz_in + offset_inches) * move_ratio
+        # Calculate move distance: use smaller increments to reduce drift accumulation
+        # Friction/motor differences cause drift proportional to distance traveled (~3px per inch)
+        # Moving in smaller chunks + re-centering reduces total drift
+        # Calibrated values (see log.txt): avg drift 2.99px/inch, max safe move 10.0in
+        move_ratio = 0.6 if iteration == 0 else 0.8  # Conservative ratios (calibrated)
+        calculated_move = (horiz_in + offset_inches) * move_ratio
+        
+        # Limit maximum move distance to reduce drift accumulation
+        # Calibrated: 10.0 inches keeps drift < 50px (acceptable)
+        max_move_per_step = 10.0  # Calibrated value from drift tests
+        move_dist = min(calculated_move, max_move_per_step)
         
         # Move forward
         motor.move(move_dist)
