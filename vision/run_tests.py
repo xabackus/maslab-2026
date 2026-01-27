@@ -80,10 +80,12 @@ class TestRunner:
         if t.bbox[3] > MAX_CAN_HEIGHT_PX:
             self.log("Too close, backing up"); self.motor.move(-6)
         
-        # Use continuous visual servoing approach (drives forward while correcting heading)
+        # Use two-phase approach: visual servoing + blind finish
+        # Phase 1: Continuously drive forward while correcting heading (visual + encoder)
+        # Phase 2: If can disappears, finish using encoder-based movement
         success, final_dist, msg = approach_can_iterative(
             t, self.cam, self.motor, self.frame,
-            offset_inches=1.3, max_iterations=3, close_threshold_inches=2.0
+            offset_inches=None, max_iterations=3, close_threshold_inches=None
         )
         self.log(msg)
         if success:
