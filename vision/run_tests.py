@@ -85,14 +85,15 @@ class TestRunner:
             self.log("No depth reading"); return False
         
         # Convert to horizontal distance (accounts for camera tilt via HORIZ_COS)
+        # Returns cm, convert to inches (motor.move() requires inches)
         horiz_cm = get_horizontal_distance(depth_m * 100)
         horiz_in = horiz_cm / 2.54
-        self.log(f"Target: {t.class_name} at {horiz_in:.1f}in horizontal distance")
-        
-        # Approach directly to the can using calculated distance
+        self.log(f"Target: {t.class_name} at {horiz_cm:.1f}cm ({horiz_in:.1f}in) horizontal distance")
+   
         if horiz_in > 0:
-            self.log(f"Moving {horiz_in:.1f}in to approach can")
-            self.motor.move(horiz_in)
+            move_dist = horiz_in + 1.0  # Compensate for camera-to-front offset
+            self.log(f"Moving {move_dist:.1f}in to approach can (calculated: {horiz_in:.1f}in + 1in offset)")
+            self.motor.move(move_dist)
             time.sleep(0.5)
             self.log("Approach complete")
             return True
