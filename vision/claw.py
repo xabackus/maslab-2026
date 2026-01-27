@@ -56,8 +56,9 @@ class Claw:
         # Servo needs time to physically move - longer delay for larger movements
         move_time = 0.3 if abs(old_pos - self._pos) > 10 else 0.2
         time.sleep(move_time)
-        # Additional recovery delay to let power supply stabilize after high current draw
-        time.sleep(0.2)
+        # Extended recovery delay to let power supply stabilize after high current draw
+        # Closing the claw draws significant current - need time for voltage to recover
+        time.sleep(0.4)
         print(f"[CLAW DEBUG] CLOSE: Completed, waited {move_time}s, new pos={self.position}")
 
     def grab(self, delay=0.5):
