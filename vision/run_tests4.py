@@ -2029,9 +2029,14 @@ class TestRunner:
         # Ensure claw is open at start
         self.log("Opening claw (ensuring default open state)...")
         self.motor.stop()
-        time.sleep(0.3)
-        self.claw.open()
         time.sleep(0.5)
+        self.claw.open()
+        time.sleep(0.8)  # Extended recovery delay after claw operation
+
+        # Force motor reinitialization after claw (voltage recovery)
+        self.log("Reinitializing motors after claw operation...")
+        self.motor._raven = None
+        time.sleep(0.3)
 
         while not self.abort:
             print(f"\n{'='*50}")
