@@ -945,7 +945,7 @@ class TestRunner:
         DRIVE_SPEED = 20
         MIN_DRIVE_SPEED = 12
         CENTER_TOLERANCE_PX = 30  # "Centered" if within ±30 pixels
-        TARGET_DISTANCE_INCHES = 0.0  # Stop at zone center
+        TARGET_DISTANCE_INCHES = 3.0  # Stop 3 inches from zone center (inside zone)
         offset_inches = CAMERA_TO_FRONT_OFFSET_INCHES
         
         original_zone_color = color
@@ -982,20 +982,9 @@ class TestRunner:
                         break
             
             if zone is None:
-                # Lost sight of zone - drove too far, back up 0.3 inches using encoders
-                self.log("Lost sight of zone - backing up 0.3 inches...")
+                self.log("Lost sight of zone, stopping...")
                 self.motor.stop()
-                time.sleep(0.2)
-                
-                # Back up 0.3 inches using encoder-based movement (no vision)
-                try:
-                    backup_distance = -0.3  # Negative = backward
-                    actual_backup = self.motor.move(backup_distance)
-                    self.log(f"✅ Backed up {abs(actual_backup):.2f} inches")
-                    return True
-                except Exception as e:
-                    self.log(f"Backup error: {e}")
-                    return False
+                return False
             
             # Check if blue blocks path
             if blue_blocks_path(blues, zone):
@@ -1024,7 +1013,7 @@ class TestRunner:
             horiz_in = horiz_cm / 2.54
             robot_front_distance_inches = horiz_in - offset_inches
             
-            # Check if we're close enough (target: 4 inches from zone center)
+            # Check if we're close enough (target: 3 inches from zone center)
             error = robot_front_distance_inches - TARGET_DISTANCE_INCHES
             abs_error = abs(error)
             
