@@ -293,7 +293,18 @@ class TestRunner:
       if not t:
           self.log("No can")
           return False
-      if blue_blocks_path(blues, t):
+      
+      # Check if blue blocks path (with 12 inch margin - robot needs to be fully over)
+      # Add 12 inches (0.3048m) to target depth to allow crossing blue lines further away
+      BLUE_CROSSING_MARGIN_M = 12.0 / 39.37  # 12 inches in meters
+      blue_blocks = False
+      if blues and t.depth_m > 0:
+          for b in blues:
+              if 0 < b.depth_m < (t.depth_m + BLUE_CROSSING_MARGIN_M):
+                  blue_blocks = True
+                  break
+      
+      if blue_blocks:
           self.log("Blue blocks path")
           return False
 
@@ -809,8 +820,17 @@ class TestRunner:
                 t = get_best_can(dets)
                 
                 if t and t.confidence >= MIN_CONFIDENCE:
-                    # Check if blue blocks path to can
-                    if not blue_blocks_path(blues, t):
+                    # Check if blue blocks path to can (with 12 inch margin - robot needs to be fully over)
+                    # Add 12 inches (0.3048m) to target depth to allow crossing blue lines further away
+                    BLUE_CROSSING_MARGIN_M = 12.0 / 39.37  # 12 inches in meters
+                    blue_blocks = False
+                    if blues and t.depth_m > 0:
+                        for b in blues:
+                            if 0 < b.depth_m < (t.depth_m + BLUE_CROSSING_MARGIN_M):
+                                blue_blocks = True
+                                break
+                    
+                    if not blue_blocks:
                         consecutive_detections += 1
                         
                         # Display search status
