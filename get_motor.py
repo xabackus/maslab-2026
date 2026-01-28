@@ -1,4 +1,8 @@
 import time
+
+import board
+from adafruit_motor import stepper
+from adafruit_motorkit import MotorKit
 from raven import Raven
 
 # 1. Initialize the board
@@ -22,15 +26,50 @@ try:
     raven_board.set_motor_torque_factor(MOTOR_CH, 100)
     
     # Run forward at 30% speed
-    print("Running forward at 30% speed...")
+    print("Running forward at 100% speed...")
     raven_board.set_motor_speed_factor(MOTOR_CH, 100, reverse=False)
-    time.sleep(30) # Run for 2 seconds
+    
+    
+
+    # Below initialises the variable kit to be our I2C Connected Adafruit Motor HAT
+    kit = MotorKit(i2c=board.I2C())
+
+    # If you uncomment below it will start by de-energising the Stepper Motor,
+    # Worth noting the final state the stepper motor is in is what will continue.
+    # Energised Stepper Motors get HOT over time along with the electronic silicon drivers
+
+    # kit.stepper1.release()
+
+    # The below loop will run 500 times. Each loop it will move one step, clockwise, then pause for 0.01 seconds
+    # This will almost look like a smooth rotation.
+
+    for i in range(500):
+
+        kit.stepper2.onestep()
+        time.sleep(0.01)
+
+    # The below loop will run 500 times. Each loop it will move two step, anti-Clockwise, then pause for 0.01 seconds
+    # This will almost look like a smooth rotation.
+
+    for i in range(500):
+
+        kit.stepper2.onestep(direction=stepper.BACKWARD, style=stepper.DOUBLE)
+        time.sleep(0.01)  
+
+   
+    
+    
+    
+    
+    
+    
+    time.sleep(30) # Run for 30 seconds
     
 #     # Run backward at 30% speed
 #     print("Running backward at 30% speed...")
 #     raven_board.set_motor_speed_factor(MOTOR_CH,100, reverse=True)
 #     time.sleep(2)
-
+    
     # Stop
     raven_board.set_motor_speed_factor(MOTOR_CH, 0)
     print("Motor stopped.")
