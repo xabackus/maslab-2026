@@ -1,95 +1,134 @@
-Tuned Constants 
+Tuned Constants
 
-# Camera
+# =============================================================================
+# CAMERA CONFIGURATION
+# =============================================================================
 FRAME_WIDTH = 640
 FRAME_HEIGHT = 480
 FRAME_RATE = 30
-CAMERA_HEIGHT_CM = 51 # to ground_pixel 
-angle_with_x = 58.5
+CAMERA_HEIGHT_CM = 51          # Height of camera lens from ground (cm)
+angle_with_x = 58.5            # Camera tilt angle from horizontal (degrees)
+                               # horizontal_distance = depth * cos(angle)
+                               # Example: 100cm depth → 52cm horizontal
 
-# Depth limits (meters) 
-MIN_DEPTH_M = 0.2
-MAX_DEPTH_M = 3.0
+# =============================================================================
+# DEPTH SENSOR LIMITS
+# =============================================================================
+MIN_DEPTH_M = 0.2              # Minimum reliable depth (20cm)
+MAX_DEPTH_M = 3.0              # Maximum reliable depth (3m)
 
-# Motor configuration 
-WHEEL_DIAMETER_INCHES = 3.875
-ENCODER_COUNTS_PER_REV = 3200
-TURN_MAX_SPEED = 40
-TURN_MIN_SPEED = 10
-MOVE_MAX_SPEED = 80
-MOVE_MIN_SPEED = 15
-HEADING_KP = 0.02
+# =============================================================================
+# MOTOR CONFIGURATION
+# =============================================================================
+WHEEL_DIAMETER_INCHES = 3.875  # Wheel diameter for encoder calculations
+ENCODER_COUNTS_PER_REV = 3200  # Encoder ticks per wheel revolution
+TURN_MAX_SPEED = 40            # Maximum speed during turns
+TURN_MIN_SPEED = 10            # Minimum speed during turns
+MOVE_MAX_SPEED = 80            # Maximum speed for straight movement
+MOVE_MIN_SPEED = 15            # Minimum speed for straight movement
+HEADING_KP = 0.02              # Proportional gain for heading correction
 
-# Claw configuration
-CLAW_OPEN_POSITION = -27
-CLAW_CLOSE_POSITION = 80
-CLAW_REACH_INCHES = 8
+# =============================================================================
+# CLAW CONFIGURATION
+# =============================================================================
+CLAW_OPEN_POSITION = -27       # Servo degrees for open (-90 to 90)
+CLAW_CLOSE_POSITION = 80       # Servo degrees for closed (-90 to 90)
+CLAW_REACH_INCHES = 8          # How far claw extends from robot front
 
-# Lift motor configuration (CH5 stepper for multi-can)
-LIFT_SPEED = 50
-LIFT_UP_DURATION = 1.5
-LIFT_DOWN_DURATION = 1.5
-CAN_HEIGHT_INCHES = 4.5
+# =============================================================================
+# LIFT MOTOR CONFIGURATION (CH5 stepper for stacking)
+# =============================================================================
+LIFT_SPEED = 50                # Lift motor speed (0-100)
+LIFT_UP_DURATION = 1.5         # Seconds to run lift up
+LIFT_DOWN_DURATION = 1.5       # Seconds to run lift down
+CAN_HEIGHT_INCHES = 4.5        # Height of one can
 
-# Multi-can search strategy
-FAST_START_INCHES = 30
-MAX_CANS_TO_COLLECT = 3
+# =============================================================================
+# APPROACH SPEEDS
+# =============================================================================
+# Distance zones: FAR (>40cm) → SLOW (35-40cm) → BLIND (<35cm)
+FAST_APPROACH_THRESHOLD_CM = 40.0  # Switch from fast to slow at 40cm
+BLIND_SPOT_DEPTH_CM = 35.0         # Camera blind spot - switch to blind drive
+FAST_APPROACH_SPEED = 60           # Speed when far (>40cm)
+SLOW_APPROACH_SPEED = 20           # Speed when close (35-40cm)
+BLIND_DRIVE_SPEED = 15             # Speed during blind drive (<35cm)
 
-# Detection thresholds
-MIN_CONFIDENCE = 0.50
-BBOX_MARGIN = 10
-MIN_CAN_HEIGHT_PX = 50
-MAX_CAN_HEIGHT_PX = 300
-CENTER_TOLERANCE_PX = 30
+# =============================================================================
+# BLIND DRIVE CONFIGURATION
+# =============================================================================
+# When can enters blind spot (35cm depth), we drive forward blindly.
+# Math: 35cm depth at 58.5° angle = 35*cos(58.5°) = 18.3cm = 7.2in horizontal
+# We add a bit extra to ensure we reach the can.
+LOST_CAN_BLIND_DRIVE_INCHES = 7.48  # Proven value from testing
 
-# Blue boundary HSV 
+# =============================================================================
+# BLUE BOUNDARY CONFIGURATION
+# =============================================================================
 BLUE_H_MIN = 90
 BLUE_H_MAX = 120
 BLUE_S_MIN = 100
 BLUE_S_MAX = 255
 BLUE_V_MIN = 100
 BLUE_V_MAX = 255
+BLUE_MIN_AREA = 300                 # Min pixels to count as blue tape
+BLUE_MIN_ELONGATION = 3.0           # Min width/height ratio (tape is thin)
+BLUE_SAFETY_DISTANCE_M = 0.3        # Stop if blue closer than 30cm
+BLUE_CROSSING_MARGIN_INCHES = 12.0  # Can cross blue by 12in when chasing can
 
-# Blue boundary shape
-BLUE_MIN_AREA = 300
-BLUE_MIN_ELONGATION = 3.0
+# =============================================================================
+# SEARCH AND SURVEY
+# =============================================================================
+FAST_START_INCHES = 30         # Initial forward burst before first survey
+SEARCH_FORWARD_INCHES = 15.0   # Move forward if no can found in survey
+SURVEY_ANGLE_DEG = 15          # Survey: look ±15° left/right
+MAX_CANS_TO_COLLECT = 3        # Stack up to 3 cans before depositing
 
-# Blue boundary safety
-BLUE_SAFETY_DISTANCE_M = 0.3
+# =============================================================================
+# BACKUP DISTANCES
+# =============================================================================
+BACKUP_AFTER_GRAB_INCHES = 10.0    # Back up after grabbing (for stacking)
+BACKUP_AFTER_DEPOSIT_INCHES = 6.0  # Back up after depositing in zone
+STACK_BACKUP_INCHES = 10.0         # Back up before searching for next can
 
-# Visual servoing parameters
-STEERING_KP = 0.15
-MAX_STEERING = 10
-GRAB_DISTANCE_INCHES = 5.0
-DRIVE_SPEED = 20
-MIN_DRIVE_SPEED = 12
+# =============================================================================
+# DETECTION THRESHOLDS
+# =============================================================================
+MIN_CONFIDENCE = 0.50          # Min YOLO confidence to accept detection
+BBOX_MARGIN = 10               # Pixels around bbox for depth sampling
+MIN_CAN_HEIGHT_PX = 50         # Min can height in pixels (filter noise)
+MAX_CAN_HEIGHT_PX = 300        # Max can height in pixels (filter false pos)
+CENTER_TOLERANCE_PX = 30       # Pixels from center = "aligned"
 
-# Approach parameters
-CAMERA_TO_FRONT_OFFSET_INCHES = 1.3
-APPROACH_CLOSE_THRESHOLD_INCHES = 12.0
-APPROACH_MAX_LOOPS = 200
-APPROACH_MAX_LOST_FRAMES = 5
-APPROACH_MAX_CONSECUTIVE_CAN_LOSS = 3
-BLIND_FINISH_MAX_DISTANCE_INCHES = 20.0
+# =============================================================================
+# VISUAL SERVOING
+# =============================================================================
+STEERING_KP = 0.15             # Proportional gain for steering
+MAX_STEERING = 10              # Max steering adjustment per loop
+DRIVE_SPEED = 20               # Default approach drive speed
+MIN_DRIVE_SPEED = 12           # Minimum drive speed
 
-# Main sequence distance thresholds (in inches)
-APPROACH_CAN_DISTANCE_INCHES = 8.0
-APPROACH_CAN_MOVE_INCHES = 4.0
-GRAB_CAN_DISTANCE_INCHES = 2.0
-FIND_ZONE_DISTANCE_INCHES = 2.0
-APPROACH_ZONE_DISTANCE_INCHES = 2.0
-RELEASE_CAN_DISTANCE_INCHES = 2.0
+# =============================================================================
+# ROBOT GEOMETRY
+# =============================================================================
+CAMERA_TO_FRONT_OFFSET_INCHES = 1.3  # Camera is 1.3in behind robot front edge
 
-# Initial movement
-INITIAL_RUN_DISTANCE_INCHES = 78.74
+# =============================================================================
+# APPROACH LOOP LIMITS
+# =============================================================================
+APPROACH_MAX_LOOPS = 200       # Max iterations before timeout
+APPROACH_MAX_LOST_FRAMES = 5   # Frames without can → trigger blind drive
 
-# Timing delays (in seconds)
-MOTOR_STOP_DELAY = 0.2
-CLAW_OPERATION_DELAY = 0.5
-MOTOR_RECOVERY_DELAY = 0.5
-FRAME_PROCESS_DELAY = 0.1
-TURN_SETTLE_DELAY = 0.3
+# =============================================================================
+# TIMING DELAYS (seconds)
+# =============================================================================
+MOTOR_STOP_DELAY = 0.2         # Delay after stopping motors
+CLAW_OPERATION_DELAY = 0.5     # Delay for claw open/close
+MOTOR_RECOVERY_DELAY = 0.5     # Delay after claw (voltage recovery)
+FRAME_PROCESS_DELAY = 0.1      # Delay between frame processing
+TURN_SETTLE_DELAY = 0.3        # Delay after turns
 
-# Frame display settings
+# =============================================================================
+# DISPLAY
+# =============================================================================
 DISPLAY_WINDOW_NAME = MASLAB Autonomous
 SHOW_DEPTH_OVERLAY = 1
