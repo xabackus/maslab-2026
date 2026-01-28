@@ -705,52 +705,50 @@ class TestRunner:
             cv2.imshow('Tests', disp)
             cv2.waitKey(500)
         
-        # Phase 4: Navigate to zone using continuous visual servoing (like t5/t8 pattern)
-        self.log(f"Navigating to {zone_found.class_name}...")
+        # Phase 4: Calculate horizontal distance to zone center
+        x, y, w, h = zone_found.bbox
+        zone_center_x = x + w // 2
+        zone_center_y = y + h // 2
+        
+        # Get depth at zone center
+        depth_m = self.cam.get_depth(zone_center_x, zone_center_y)
+        if depth_m <= 0:
+            # Use detection depth if available
+            if hasattr(zone_found, 'depth_m') and zone_found.depth_m > 0:
+                depth_m = zone_found.depth_m
+            else:
+                self.log("No valid depth at zone center")
+                return False
+        
+        # Calculate horizontal distance to zone center
+        horiz_cm = get_horizontal_distance(depth_m * 100)
+        horiz_in = horiz_cm / 2.54
+        offset_inches = CAMERA_TO_FRONT_OFFSET_INCHES
+        robot_front_distance_inches = horiz_in - offset_inches
+        
+        self.log(f"Zone center at {robot_front_distance_inches:.1f}in from robot front")
         
         # Check if blue blocks path
         if blue_blocks_path(blues, zone_found):
             self.log("Blue boundary blocks path to zone")
             return False
         
-        # Initialize motors and reset encoders for navigation
-        self.motor._init()
-        self.motor._raven.set_motor_encoder(self.motor._L, 0)
-        self.motor._raven.set_motor_encoder(self.motor._R, 0)
-        
-        import math
-        from config import WHEEL_DIAMETER_INCHES, ENCODER_COUNTS_PER_REV
-        COUNTS_PER_INCH = ENCODER_COUNTS_PER_REV / (math.pi * WHEEL_DIAMETER_INCHES)
-        
-        # Navigation parameters (similar to t5)
-        STEERING_KP = 0.15
-        MAX_STEERING = 10
-        TARGET_DISTANCE_INCHES = 6  # Stop 6 inches from zone
-        DRIVE_SPEED = 20
-        MIN_DRIVE_SPEED = 12
-        offset_inches = CAMERA_TO_FRONT_OFFSET_INCHES
-        
-        DISTANCE_TOLERANCE_INCHES = 0.5
-        MIN_ERROR_TO_MOVE = 0.3
-        
+        # Phase 5: Turn to face/center the zone
+        self.log("Turning to face zone center...")
         original_zone_color = color
+        CENTER_TOLERANCE_PX = 30  # Consider centered if within ±30 pixels
         
-        # Continuous navigation loop
-        loop_count = 0
-        while True:
+        # Turn until zone is centered
+        for turn_iter in range(10):  # Max 10 small turns
             if self.abort:
-                self.motor.stop()
                 return False
-            
-            loop_count += 1
             
             img, dets, blues = self.frame()
             if img is None:
-                self.log("Lost camera feed, stopping...")
-                self.motor.stop()
-                return False
+                time.sleep(0.1)
+                continue
             
-            # Find zone (prefer same color)
+            # Find zone
             zone = None
             for d in dets:
                 if d.is_zone and original_zone_color in d.class_name and d.depth_m > 0:
@@ -758,92 +756,98 @@ class TestRunner:
                     break
             
             if zone is None:
-                # Try any zone as fallback
+                # Try any zone
                 for d in dets:
                     if d.is_zone and d.depth_m > 0:
                         zone = d
                         break
             
             if zone is None:
-                self.log("Lost sight of zone, stopping...")
-                self.motor.stop()
-                return False
+                self.log("Lost zone during centering, proceeding anyway...")
+                break
             
-            # Check if blue blocks path
-            if blue_blocks_path(blues, zone):
-                self.log("Blue boundary blocks path - stopping")
-                self.motor.stop()
-                return False
-            
-            # Calculate distance to zone center
-            x, y, w, h = zone.bbox
-            zone_center_x = x + w // 2
-            zone_center_y = y + h // 2
-            
-            depth_m = self.cam.get_depth(zone_center_x, zone_center_y)
-            if depth_m <= 0:
-                # Try using detection depth if available
-                if hasattr(zone, 'depth_m') and zone.depth_m > 0:
-                    depth_m = zone.depth_m
-                else:
-                    self.log("No valid depth at zone center, continuing...")
-                    time.sleep(0.05)
-                    continue
-            
-            horiz_cm = get_horizontal_distance(depth_m * 100)
-            horiz_in = horiz_cm / 2.54
-            robot_front_distance_inches = horiz_in - offset_inches
-            
-            error = robot_front_distance_inches - TARGET_DISTANCE_INCHES
-            abs_error = abs(error)
-            
-            # Calculate steering to center zone
+            # Check if centered
             x_offset = zone.center[0] - FRAME_WIDTH // 2
+            if abs(x_offset) < CENTER_TOLERANCE_PX:
+                self.log(f"Zone centered (offset: {x_offset:+d}px)")
+                break
             
-            # Stopping conditions
-            should_stop = False
-            stop_reason = ""
+            # Calculate turn angle (rough approximation: ~0.1 degrees per pixel at 640px width)
+            # More conservative: smaller turns
+            turn_angle = x_offset * 0.08  # ~0.08 deg per pixel
+            turn_angle = max(-15, min(15, turn_angle))  # Limit to ±15 degrees
             
-            if abs_error <= DISTANCE_TOLERANCE_INCHES:
-                should_stop = True
-                stop_reason = f"within tolerance (±{DISTANCE_TOLERANCE_INCHES}in)"
-            elif abs_error <= 0.7 and abs(x_offset) < CENTER_TOLERANCE_PX:
-                should_stop = True
-                stop_reason = f"close ({abs_error:.1f}in) and centered"
-            elif error <= 0:
-                should_stop = True
-                stop_reason = "past target"
-            
-            if should_stop:
+            self.log(f"Centering zone: offset {x_offset:+d}px, turning {turn_angle:.1f}deg")
+            self.motor.stop()
+            time.sleep(0.1)
+            try:
+                self.motor.turn(turn_angle)
+                time.sleep(0.2)
+            except Exception as e:
+                self.log(f"Turn error: {e}")
+                break
+        
+        # Let things settle after turning
+        self.motor.stop()
+        time.sleep(0.2)
+        
+        # Phase 6: Drive straight forward at max speed using encoders
+        self.log(f"Driving straight forward {robot_front_distance_inches:.1f}in at max speed...")
+        
+        import math
+        from config import WHEEL_DIAMETER_INCHES, ENCODER_COUNTS_PER_REV, HEADING_KP
+        COUNTS_PER_INCH = ENCODER_COUNTS_PER_REV / (math.pi * WHEEL_DIAMETER_INCHES)
+        target_counts = robot_front_distance_inches * COUNTS_PER_INCH
+        
+        # Reset encoders for straight-line drive
+        self.motor._init()
+        self.motor._raven.set_motor_encoder(self.motor._L, 0)
+        self.motor._raven.set_motor_encoder(self.motor._R, 0)
+        
+        # Use max speed for straight drive
+        MAX_DRIVE_SPEED = MOVE_MAX_SPEED
+        
+        self.log(f"Encoder-based straight drive: {robot_front_distance_inches:.2f}in at speed {MAX_DRIVE_SPEED}")
+        
+        while True:
+            if self.abort:
                 self.motor.stop()
-                time.sleep(0.1)
-                self.log(f"✅ Arrived at zone! Distance: {robot_front_distance_inches:.1f}in (target: {TARGET_DISTANCE_INCHES}in) - {stop_reason}")
-                return True
+                return False
             
-            # Don't move if error is too small
-            if abs_error < MIN_ERROR_TO_MOVE:
-                self.motor.stop()
-                time.sleep(0.1)
-                continue
+            left_counts = abs(self.motor._raven.get_motor_encoder(self.motor._L))
+            right_counts = abs(self.motor._raven.get_motor_encoder(self.motor._R))
+            avg_counts = (left_counts + right_counts) / 2
             
-            # Calculate speed - reduce speed when very close
-            if abs_error < 1.0:
-                base_speed = max(8, min(DRIVE_SPEED, error * 1.5))
-            else:
-                base_speed = max(MIN_DRIVE_SPEED, min(DRIVE_SPEED, error * 2))
+            if avg_counts >= target_counts:
+                break
             
-            # Calculate steering
-            steering = -x_offset * STEERING_KP
-            steering = max(-MAX_STEERING, min(MAX_STEERING, steering))
+            # Encoder correction to drive STRAIGHT (like _do_blind_drive)
+            encoder_diff = right_counts - left_counts
+            encoder_correction = encoder_diff * HEADING_KP
+            encoder_correction = max(-5, min(5, encoder_correction))
             
-            # Drive forward with visual servoing and encoder correction
-            left_speed, right_speed, encoder_diff = self.motor.drive_forward_continuous(base_speed, steering)
+            left_speed = MAX_DRIVE_SPEED + encoder_correction
+            right_speed = MAX_DRIVE_SPEED - encoder_correction
             
-            centered_str = "CENTERED" if abs(x_offset) < CENTER_TOLERANCE_PX else f"off by {x_offset:+d}px"
-            if loop_count % 20 == 0:  # Log periodically
-                self.log(f"Zone dist: {robot_front_distance_inches:.1f}in (target: {TARGET_DISTANCE_INCHES}in) | {centered_str} | L:{left_speed:.0f} R:{right_speed:.0f}")
+            left_speed = max(0, min(100, left_speed))
+            right_speed = max(0, min(100, right_speed))
             
-            time.sleep(0.05)
+            self.motor._raven.set_motor_speed_factor(self.motor._L, left_speed, reverse=True)
+            self.motor._raven.set_motor_speed_factor(self.motor._R, right_speed, reverse=False)
+            
+            time.sleep(0.01)
+        
+        self.motor.stop()
+        time.sleep(0.1)
+        
+        # Report final position
+        final_left = abs(self.motor._raven.get_motor_encoder(self.motor._L))
+        final_right = abs(self.motor._raven.get_motor_encoder(self.motor._R))
+        actual_inches = ((final_left + final_right) / 2) / COUNTS_PER_INCH
+        encoder_diff = abs(final_right - final_left)
+        
+        self.log(f"✅ Arrived at zone! Traveled {actual_inches:.2f}in | encoder drift: {encoder_diff:.0f} counts")
+        return True
 
     def t10(self):
         print("\n=== [A] Turn Around and Find Zone ===")
