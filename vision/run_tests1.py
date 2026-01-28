@@ -964,61 +964,9 @@ class TestRunner:
             self.log("Blue boundary blocks path to zone")
             return False
         
-        # Phase 5: Turn to face/center the zone
-        self.log("Turning to face zone center...")
-        original_zone_color = color
-        CENTER_TOLERANCE_PX = 30  # Consider centered if within ±30 pixels
-        
-        # Turn until zone is centered
-        for turn_iter in range(10):  # Max 10 small turns
-            if self.abort:
-                return False
-            
-            img, dets, blues = self.frame()
-            if img is None:
-                time.sleep(0.1)
-                continue
-            
-            # Find zone
-            zone = None
-            for d in dets:
-                if d.is_zone and original_zone_color in d.class_name and d.depth_m > 0:
-                    zone = d
-                    break
-            
-            if zone is None:
-                # Try any zone
-                for d in dets:
-                    if d.is_zone and d.depth_m > 0:
-                        zone = d
-                        break
-            
-            if zone is None:
-                self.log("Lost zone during centering, proceeding anyway...")
-                break
-            
-            # Check if centered
-            x_offset = zone.center[0] - FRAME_WIDTH // 2
-            if abs(x_offset) < CENTER_TOLERANCE_PX:
-                self.log(f"Zone centered (offset: {x_offset:+d}px)")
-                break
-            
-            # Calculate turn angle (rough approximation: ~0.08 degrees per pixel)
-            turn_angle = x_offset * 0.08
-            turn_angle = max(-15, min(15, turn_angle))  # Limit to ±15 degrees
-            
-            self.log(f"Centering zone: offset {x_offset:+d}px, turning {turn_angle:.1f}deg")
-            self.motor.stop()
-            time.sleep(0.1)
-            try:
-                self.motor.turn(turn_angle)
-                time.sleep(0.2)
-            except Exception as e:
-                self.log(f"Turn error: {e}")
-                break
-        
-        # Let things settle after turning
-        self.motor.stop()
+        # Phase 5: Skip centering - just drive straight to zone center
+        # (The zone should already be roughly in front after 180 turn + search)
+        self.log("Zone found - proceeding to drive straight to zone center")
         time.sleep(0.2)
         
         # Phase 6: Drive straight forward at max speed using encoders
