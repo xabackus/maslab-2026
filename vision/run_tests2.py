@@ -743,7 +743,7 @@ class TestRunner:
         from config import WHEEL_DIAMETER_INCHES, ENCODER_COUNTS_PER_REV
         COUNTS_PER_INCH = ENCODER_COUNTS_PER_REV / (math.pi * WHEEL_DIAMETER_INCHES)
         search_speed = MOVE_MAX_SPEED  # Maximum speed for initial search
-        max_search_distance_inches = 60  # Maximum distance to search before giving up
+        max_search_distance_inches = 80  # Maximum distance to search before giving up
         max_search_counts = max_search_distance_inches * COUNTS_PER_INCH
         
         # Continuous search loop - move forward while detecting
