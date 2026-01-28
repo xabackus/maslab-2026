@@ -945,7 +945,7 @@ class TestRunner:
         DRIVE_SPEED = 20
         MIN_DRIVE_SPEED = 12
         CENTER_TOLERANCE_PX = 30  # "Centered" if within ±30 pixels
-        TARGET_DISTANCE_INCHES = 4.0  # Stop 4 inches from zone center (inside zone)
+        TARGET_DISTANCE_INCHES = 0.0  # Stop at zone center
         offset_inches = CAMERA_TO_FRONT_OFFSET_INCHES
         
         original_zone_color = color
