@@ -563,7 +563,11 @@ class FinalAutonomous:
                 self.motor.drive_forward_continuous(MOVE_MAX_SPEED, 0)
                 time.sleep(0.01)
 
+            # Stop briefly to ensure clean encoder reset
+            self.motor.stop()
             self.log("Fast burst complete")
+            time.sleep(0.1)
+            self.motor._init()
             self.motor._raven.set_motor_encoder(self.motor._L, 0)
             self.motor._raven.set_motor_encoder(self.motor._R, 0)
             max_counts = (max_distance - fast_start) * COUNTS_PER_INCH
@@ -610,9 +614,9 @@ class FinalAutonomous:
                                 break
 
                     if can_beyond:
-                        # Can found - allow crossing blue
+                        # Can found - allow crossing blue, DON'T reset consecutive_detections
+                        # The normal can detection logic below will handle incrementing
                         self.log(f"Can found beyond blue - continuing pursuit")
-                        consecutive_detections = 0  # Reset for fresh lock
                     elif not blue_edge_explored:
                         # No can - explore edge then turn
                         self.log(f"Blue boundary at {nearest_blue*100:.0f}cm - exploring edge")
