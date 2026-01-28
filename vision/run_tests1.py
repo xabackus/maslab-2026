@@ -895,8 +895,9 @@ class TestRunner:
                 time.sleep(0.1)
                 continue
             
-            # Look for matching zone
-            zones = [d for d in dets if d.is_zone and color in d.class_name and d.depth_m > 0]
+            # Look for matching zone - exact match (e.g., green_zone)
+            target_zone_name = f"{color}_zone"
+            zones = [d for d in dets if d.is_zone and d.class_name == target_zone_name and d.depth_m > 0]
             if zones:
                 # Find nearest zone (smallest depth)
                 zone_found = min(zones, key=lambda z: z.depth_m)
@@ -967,22 +968,18 @@ class TestRunner:
                 self.log("Lost camera feed")
                 return False
             
-            # Find zone (prefer same color)
+            # Find zone - ONLY match the exact zone name (e.g., green_zone)
             zone = None
+            target_zone_name = f"{original_zone_color}_zone"
             for d in dets:
-                if d.is_zone and original_zone_color in d.class_name and d.depth_m > 0:
+                if d.is_zone and d.class_name == target_zone_name and d.depth_m > 0:
                     zone = d
                     break
             
             if zone is None:
-                # Try any zone
-                for d in dets:
-                    if d.is_zone and d.depth_m > 0:
-                        zone = d
-                        break
-            
-            if zone is None:
-                self.log("Lost sight of zone, stopping...")
+                # Lost sight of the target zone - stop immediately
+                # Do NOT fall back to other zones
+                self.log(f"Lost sight of {original_zone_color}_zone, stopping...")
                 self.motor.stop()
                 return False
             
