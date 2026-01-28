@@ -972,6 +972,7 @@ class TestRunner:
         # Phase 6: Drive straight forward at max speed using encoders
         # Add 4 inches to drive further into the zone (past the edge)
         EXTRA_DISTANCE_INCHES = 4.0
+        print('went 4 more')
         target_drive_distance = robot_front_distance_inches + EXTRA_DISTANCE_INCHES
         self.log(f"Driving straight forward {target_drive_distance:.1f}in at max speed ({robot_front_distance_inches:.1f}in to center + {EXTRA_DISTANCE_INCHES}in extra)...")
         
