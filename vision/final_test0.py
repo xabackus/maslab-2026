@@ -28,6 +28,7 @@ All constants tunable via log.txt
 import cv2
 import time
 import math
+import numpy as np
 from config import (
     FRAME_WIDTH, ANGLE,
     MOVE_MAX_SPEED, WHEEL_DIAMETER_INCHES, ENCODER_COUNTS_PER_REV, HEADING_KP,
@@ -1830,12 +1831,166 @@ class FinalAutonomous:
         print(f"\nFinal test close position: {test_close_pos}")
         print(f"To save, update CLAW_CLOSE_POSITION in log.txt to {test_close_pos}")
 
+    def test_lift(self):
+        """
+        Interactive lift stepper motor calibration test.
+        CH5 provides 12V to Adafruit HAT, stepper2 (M3/M4) controls the motor.
+
+        Keys:
+            U - Lift UP (run test_steps at test_delay)
+            D - Lift DOWN (run test_steps at test_delay)
+            +/= - Increase steps by 50
+            -/_ - Decrease steps by 50
+            ]/} - Increase delay (slower)
+            [/{ - Decrease delay (faster)
+            1 - Single step UP
+            2 - Single step DOWN
+            S - Release stepper (stop holding)
+            R - Reset lift state (mark as down)
+            Q - Quit test
+        """
+        from config import LIFT_STEPS, LIFT_STEP_DELAY
+        from adafruit_motor import stepper
+
+        print("\n" + "="*60)
+        print("=== LIFT STEPPER CALIBRATION TEST ===")
+        print("="*60)
+        print("  CH5 = 12V power to Adafruit HAT")
+        print("  Stepper2 (M3/M4) = motor control")
+        print()
+        print(f"  Current LIFT_STEPS:      {LIFT_STEPS}")
+        print(f"  Current LIFT_STEP_DELAY: {LIFT_STEP_DELAY}s")
+        print()
+        print("  Keys:")
+        print("    U - Lift UP (full movement)")
+        print("    D - Lift DOWN (full movement)")
+        print("    1 - Single step UP")
+        print("    2 - Single step DOWN")
+        print("    +/= - Increase steps by 50")
+        print("    -/_ - Decrease steps by 50")
+        print("    ]/} - Increase delay (slower)")
+        print("    [/{ - Decrease delay (faster)")
+        print("    S - Release stepper")
+        print("    R - Reset state to DOWN")
+        print("    Q - Quit")
+        print("="*60)
+
+        test_steps = LIFT_STEPS
+        test_delay = LIFT_STEP_DELAY
+        cv2.namedWindow('Lift Test')
+
+        # Initialize stepper
+        print("Initializing stepper...")
+        try:
+            self.motor._init_stepper()
+            print("Stepper ready!")
+        except Exception as e:
+            print(f"Stepper init failed: {e}")
+            return
+
+        while True:
+            # Show camera feed with lift info
+            img, dets, blues = self.frame()
+            if img is not None:
+                disp = self.yolo.draw(img.copy())
+
+                # Show current settings
+                cv2.putText(disp, f"LIFT STEPPER TEST", (10, 30),
+                           cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
+                cv2.putText(disp, f"Steps: {test_steps}", (10, 60),
+                           cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
+                cv2.putText(disp, f"Delay: {test_delay:.3f}s", (10, 85),
+                           cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
+                cv2.putText(disp, f"State: {'UP' if self.motor._lift_up else 'DOWN'}", (10, 110),
+                           cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 0), 2)
+
+                cv2.putText(disp, "[U]p [D]own [1/2]single [+/-]steps []/[]delay", (10, 460),
+                           cv2.FONT_HERSHEY_SIMPLEX, 0.4, (200, 200, 200), 1)
+
+                cv2.imshow('Lift Test', disp)
+
+            key = cv2.waitKey(50) & 0xFF
+
+            if key == ord('q') or key == ord('Q'):
+                print("\nExiting lift test...")
+                self.motor.lift_stop()
+                break
+
+            elif key == ord('s') or key == ord('S'):
+                print("  Releasing stepper...")
+                self.motor._stepper_kit.stepper2.release()
+
+            elif key == ord('u') or key == ord('U'):
+                print(f"  Lifting UP ({test_steps} steps, delay {test_delay:.3f}s)...")
+                for i in range(test_steps):
+                    self.motor._stepper_kit.stepper2.onestep(direction=stepper.FORWARD, style=stepper.DOUBLE)
+                    time.sleep(test_delay)
+                self.motor._lift_up = True
+                print(f"  Lift UP complete")
+
+            elif key == ord('d') or key == ord('D'):
+                print(f"  Lowering DOWN ({test_steps} steps, delay {test_delay:.3f}s)...")
+                for i in range(test_steps):
+                    self.motor._stepper_kit.stepper2.onestep(direction=stepper.BACKWARD, style=stepper.DOUBLE)
+                    time.sleep(test_delay)
+                self.motor._lift_up = False
+                print(f"  Lift DOWN complete")
+
+            elif key == ord('1'):
+                print("  Single step UP")
+                self.motor._stepper_kit.stepper2.onestep(direction=stepper.FORWARD, style=stepper.DOUBLE)
+
+            elif key == ord('2'):
+                print("  Single step DOWN")
+                self.motor._stepper_kit.stepper2.onestep(direction=stepper.BACKWARD, style=stepper.DOUBLE)
+
+            elif key == ord('+') or key == ord('='):
+                test_steps = min(2000, test_steps + 50)
+                print(f"  Steps increased to {test_steps}")
+
+            elif key == ord('-') or key == ord('_'):
+                test_steps = max(10, test_steps - 50)
+                print(f"  Steps decreased to {test_steps}")
+
+            elif key == ord(']') or key == ord('}'):
+                test_delay = min(0.1, test_delay + 0.005)
+                print(f"  Delay increased to {test_delay:.3f}s (slower)")
+
+            elif key == ord('[') or key == ord('{'):
+                test_delay = max(0.001, test_delay - 0.005)
+                print(f"  Delay decreased to {test_delay:.3f}s (faster)")
+
+            elif key == ord('r') or key == ord('R'):
+                self.motor._lift_up = False
+                print("  State reset to DOWN")
+
+        cv2.destroyWindow('Lift Test')
+        print(f"\nFinal test values:")
+        print(f"  Steps: {test_steps}")
+        print(f"  Delay: {test_delay:.3f}s")
+        print(f"To save, update in log.txt:")
+        print(f"  LIFT_STEPS = {test_steps}")
+        print(f"  LIFT_STEP_DELAY = {test_delay}")
+
 
 class TestRunner:
     """Test runner with phase unit tests."""
 
     def __init__(self):
         self.auto = FinalAutonomous()
+        self.show_depth = False  # Toggle depth overlay with [D]
+        self.click_depth = None  # (x, y, depth_m) from mouse click
+        self.click_point = None  # (x, y) for drawing
+
+    def mouse_callback(self, event, x, y, flags, param):
+        """Handle mouse clicks to show depth at that point."""
+        if event == cv2.EVENT_LBUTTONDOWN:
+            depth_m = self.auto.cam.get_depth(x, y)
+            depth_cm = depth_m * 100
+            horiz_cm = get_horizontal_distance(depth_cm)
+            self.click_point = (x, y)
+            self.click_depth = (depth_m, depth_cm, horiz_cm)
+            print(f"  Click ({x}, {y}): depth={depth_cm:.1f}cm, horiz={horiz_cm:.1f}cm")
 
     def print_help(self):
         """Print available commands."""
@@ -1845,6 +2000,8 @@ class TestRunner:
         print("  [F] - Full autonomous (3-can stacking)")
         print("  [S] - Single-can mode (no stacking)")
         print("  [C] - Claw calibration")
+        print("  [L] - Lift motor test (stepper calibration)")
+        print("  [D] - Toggle depth overlay (click to see depth)")
         print()
         print("  PHASE TESTS (press number):")
         print("  [1] - Test Phase 1: SEARCH")
@@ -1876,6 +2033,7 @@ class TestRunner:
         self.print_help()
 
         cv2.namedWindow('Final')
+        cv2.setMouseCallback('Final', self.mouse_callback)
         fps, fc, ft = 0, 0, time.time()
 
         try:
@@ -1893,6 +2051,31 @@ class TestRunner:
                 disp = self.auto.yolo.draw(img.copy())
                 disp = self.auto.hsv.draw(disp)
 
+                # Depth overlay (toggle with D key)
+                if self.show_depth:
+                    depth_img = self.auto.cam.depth_image
+                    if depth_img is not None:
+                        # Normalize depth for colormap (0-3m range)
+                        depth_normalized = np.clip(depth_img / 3000.0, 0, 1)
+                        depth_colored = cv2.applyColorMap(
+                            (depth_normalized * 255).astype(np.uint8),
+                            cv2.COLORMAP_JET
+                        )
+                        # Blend with RGB (50% opacity)
+                        disp = cv2.addWeighted(disp, 0.5, depth_colored, 0.5, 0)
+
+                # Draw click point and depth
+                if self.click_point and self.click_depth:
+                    x, y = self.click_point
+                    depth_m, depth_cm, horiz_cm = self.click_depth
+                    # Draw crosshair
+                    cv2.circle(disp, (x, y), 8, (0, 255, 0), 2)
+                    cv2.line(disp, (x-12, y), (x+12, y), (0, 255, 0), 1)
+                    cv2.line(disp, (x, y-12), (x, y+12), (0, 255, 0), 1)
+                    # Show depth text
+                    cv2.putText(disp, f"{depth_cm:.0f}cm ({horiz_cm:.0f}h)",
+                               (x+10, y-5), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 2)
+
                 # Status bar
                 cv2.rectangle(disp, (0, 0), (640, 30), (40, 40, 40), -1)
                 status_text = f"FPS:{fps} | YOLO:{len(dets)} | Blue:{len(blues)}"
@@ -1909,9 +2092,9 @@ class TestRunner:
                            cv2.FONT_HERSHEY_SIMPLEX, 0.4, (0, 200, 255), 1)
                 cv2.putText(disp, "[1-8] Phase tests", (5, 80),
                            cv2.FONT_HERSHEY_SIMPLEX, 0.4, (255, 200, 0), 1)
-                cv2.putText(disp, "[C] Claw test", (5, 95),
+                cv2.putText(disp, "[C] Claw [L] Lift [D] Depth", (5, 95),
                            cv2.FONT_HERSHEY_SIMPLEX, 0.4, (200, 200, 200), 1)
-                cv2.putText(disp, "[H] Help [Q] Quit", (5, 110),
+                cv2.putText(disp, "[H] Help [Q] Quit | Click=depth", (5, 110),
                            cv2.FONT_HERSHEY_SIMPLEX, 0.4, (150, 150, 150), 1)
                 cv2.putText(disp, "[ESC] Abort", (5, 125),
                            cv2.FONT_HERSHEY_SIMPLEX, 0.4, (0, 0, 255), 1)
@@ -1937,6 +2120,11 @@ class TestRunner:
                     self.auto.run(stack_mode=False)
                 elif k == ord('c') or k == ord('C'):
                     self.auto.test_claw()
+                elif k == ord('l') or k == ord('L'):
+                    self.auto.test_lift()
+                elif k == ord('d') or k == ord('D'):
+                    self.show_depth = not self.show_depth
+                    print(f"Depth overlay: {'ON' if self.show_depth else 'OFF'}")
                 elif k == ord('1'):
                     self.auto.test_phase_search()
                 elif k == ord('2'):
