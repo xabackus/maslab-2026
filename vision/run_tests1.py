@@ -433,85 +433,164 @@ class TestRunner:
       self.log(f"Blind drive complete: {actual_inches:.2f}in | drift: {encoder_diff:.0f} counts")
 
     def t6(self):
-        """Drive forward until blue line detected, then travel 12 inches past it."""
-        print("\n=== [6] Blue Line Cross Test ===")
+        """Approach blue line edge using visual servoing (like t5/t10), then travel 12 inches past it."""
+        print("\n=== [6] Blue Line Edge Test ===")
         self.abort = False
         
-        # Initialize motors and reset encoders
-        self.motor._init()
-        self.motor._raven.set_motor_encoder(self.motor._L, 0)
-        self.motor._raven.set_motor_encoder(self.motor._R, 0)
+        from utils import get_horizontal_distance
         
-        import math
-        from config import WHEEL_DIAMETER_INCHES, ENCODER_COUNTS_PER_REV
-        COUNTS_PER_INCH = ENCODER_COUNTS_PER_REV / (math.pi * WHEEL_DIAMETER_INCHES)
+        # Get initial frame and detect blue line
+        img, _, blues = self.frame()
+        if img is None:
+            self.log("No frame")
+            return False
         
+        if not blues:
+            self.log("No blue line detected")
+            return False
+        
+        # Navigation parameters (same as t5/t10)
+        STEERING_KP = 0.10
+        MAX_STEERING = 8
         DRIVE_SPEED = 20
         MIN_DRIVE_SPEED = 12
-        DISTANCE_PAST_BLUE_INCHES = 12.0  # Travel 12 inches past blue line
+        CENTER_TOLERANCE_PX = 30  # "Centered" if within ±30 pixels
+        TARGET_DISTANCE_INCHES = 0.0  # Stop at blue line edge (robot front at blue line)
+        DISTANCE_TOLERANCE_INCHES = 0.5  # Stop when within ±0.5 inches of target
+        offset_inches = CAMERA_TO_FRONT_OFFSET_INCHES
         
-        # State tracking
-        blue_line_detected = False
-        encoder_at_blue_detection = None  # Encoder counts when blue line first detected
-        target_counts = None  # Target encoder counts (12 inches past detection)
+        DISTANCE_PAST_BLUE_INCHES = 12.0  # Travel 12 inches past edge
         
-        self.log("Driving forward until blue line detected...")
+        # Initialize motor (no encoder reset needed for visual servo)
+        self.motor._init()
         
-        # Continuous drive loop
-        loop_count = 0
+        self.log(f"Visual servo to blue line edge, target distance: {TARGET_DISTANCE_INCHES}in...")
+        
+        # Phase 1: Visual servoing to blue line edge (exactly like t10 approaches zone)
         while True:
             if self.abort:
                 self.motor.stop()
                 return False
             
-            loop_count += 1
-            
-            # Get current frame and blue detections
             img, _, blues = self.frame()
             if img is None:
-                self.log("Lost camera feed, stopping...")
+                self.motor.stop()
+                self.log("Lost camera feed")
+                return False
+            
+            # Find closest blue pixel (smallest depth = closest to robot)
+            closest_blue = None
+            closest_depth_m = float('inf')
+            
+            if blues:
+                for blue in blues:
+                    if blue.depth_m > 0 and blue.depth_m < closest_depth_m:
+                        closest_depth_m = blue.depth_m
+                        closest_blue = blue
+            
+            if closest_blue is None or closest_depth_m == float('inf'):
+                # Lost sight of blue line - stop and record edge position
+                self.motor.stop()
+                self.log("Lost sight of blue line - recording edge position")
+                break
+            
+            # Calculate horizontal distance to blue line (exactly like t10)
+            depth_m = closest_depth_m
+            horiz_cm = get_horizontal_distance(depth_m * 100)
+            horiz_in = horiz_cm / 2.54
+            robot_front_distance_inches = horiz_in - offset_inches
+            
+            # Check if we're close enough (target: 0 inches from blue line edge)
+            error = robot_front_distance_inches - TARGET_DISTANCE_INCHES
+            abs_error = abs(error)
+            
+            if abs_error <= DISTANCE_TOLERANCE_INCHES:  # Within 0.5 inches of target
+                self.motor.stop()
+                self.log(f"✅ Reached blue line edge! Distance: {robot_front_distance_inches:.1f}in (target: {TARGET_DISTANCE_INCHES}in)")
+                break
+            
+            if error <= 0:  # Past target (crossed blue line)
+                self.motor.stop()
+                self.log(f"✅ Crossed blue line! Distance: {robot_front_distance_inches:.1f}in (target: {TARGET_DISTANCE_INCHES}in)")
+                break
+            
+            # How centered is the blue line?
+            x_offset = closest_blue.center[0] - FRAME_WIDTH // 2
+            is_centered = abs(x_offset) < CENTER_TOLERANCE_PX
+            
+            # Steering to center the blue line
+            steering = -x_offset * STEERING_KP
+            steering = max(-MAX_STEERING, min(MAX_STEERING, steering))
+            
+            # Speed: slow down as we get close (based on error to target)
+            base_speed = max(MIN_DRIVE_SPEED, min(DRIVE_SPEED, abs_error * 2))
+            
+            # Motor speeds - visual steering only (like t5/t10)
+            left_speed = base_speed - steering
+            right_speed = base_speed + steering
+            
+            left_speed = max(0, min(100, left_speed))
+            right_speed = max(0, min(100, right_speed))
+            
+            self.motor._raven.set_motor_speed_factor(self.motor._L, left_speed, reverse=True)
+            self.motor._raven.set_motor_speed_factor(self.motor._R, right_speed, reverse=False)
+            
+            centered_str = "CENTERED" if is_centered else f"off {x_offset:+d}px"
+            self.log(f"Blue dist: {robot_front_distance_inches:.1f}in (target: {TARGET_DISTANCE_INCHES}in) | {centered_str} | L:{left_speed:.0f} R:{right_speed:.0f}")
+            
+            time.sleep(0.05)
+        
+        # Phase 2: Drive 12 inches past blue line edge using encoders (like _do_blind_drive)
+        self.log(f"Driving {DISTANCE_PAST_BLUE_INCHES:.1f} inches past blue line edge...")
+        
+        import math
+        from config import WHEEL_DIAMETER_INCHES, ENCODER_COUNTS_PER_REV, HEADING_KP
+        COUNTS_PER_INCH = ENCODER_COUNTS_PER_REV / (math.pi * WHEEL_DIAMETER_INCHES)
+        target_counts = DISTANCE_PAST_BLUE_INCHES * COUNTS_PER_INCH
+        
+        # Reset encoders for straight-line drive past edge
+        self.motor._raven.set_motor_encoder(self.motor._L, 0)
+        self.motor._raven.set_motor_encoder(self.motor._R, 0)
+        
+        BLIND_SPEED = 15
+        
+        while True:
+            if self.abort:
                 self.motor.stop()
                 return False
             
-            # Check encoder distance traveled
             left_counts = abs(self.motor._raven.get_motor_encoder(self.motor._L))
             right_counts = abs(self.motor._raven.get_motor_encoder(self.motor._R))
             avg_counts = (left_counts + right_counts) / 2
-            distance_traveled = avg_counts / COUNTS_PER_INCH
             
-            # Check for blue line detection
-            if not blue_line_detected and blues:
-                # Check if any blue has valid depth (blue line detected)
-                for blue in blues:
-                    if blue.depth_m > 0:
-                        blue_line_detected = True
-                        encoder_at_blue_detection = avg_counts
-                        target_counts = encoder_at_blue_detection + (DISTANCE_PAST_BLUE_INCHES * COUNTS_PER_INCH)
-                        self.log(f"🔵 Blue line detected! Traveled {distance_traveled:.1f}in")
-                        self.log(f"Will continue for {DISTANCE_PAST_BLUE_INCHES:.1f}in more (target: {target_counts:.0f} counts)")
-                        break
+            if avg_counts >= target_counts:
+                break
             
-            # If blue line detected, check if we've traveled far enough past it
-            if blue_line_detected:
-                if avg_counts >= target_counts:
-                    self.motor.stop()
-                    distance_past_blue = (avg_counts - encoder_at_blue_detection) / COUNTS_PER_INCH
-                    self.log(f"✅ Stopped {distance_past_blue:.1f}in past blue line (total traveled: {distance_traveled:.1f}in)")
-                    return True
+            # Encoder correction to drive STRAIGHT (like _do_blind_drive)
+            encoder_diff = right_counts - left_counts
+            encoder_correction = encoder_diff * HEADING_KP
+            encoder_correction = max(-5, min(5, encoder_correction))
             
-            # Drive forward (straight line, encoder correction only)
-            _, _, _ = self.motor.drive_forward_continuous(DRIVE_SPEED, 0)
+            left_speed = BLIND_SPEED + encoder_correction
+            right_speed = BLIND_SPEED - encoder_correction
             
-            # Log status periodically
-            if loop_count % 20 == 0:  # Every 20 frames (~1 second at 20ms loop)
-                if blue_line_detected:
-                    distance_past_blue = (avg_counts - encoder_at_blue_detection) / COUNTS_PER_INCH
-                    remaining = DISTANCE_PAST_BLUE_INCHES - distance_past_blue
-                    self.log(f"Traveled: {distance_traveled:.1f}in | Past blue: {distance_past_blue:.1f}in | Remaining: {remaining:.1f}in")
-                else:
-                    self.log(f"Searching for blue line... Traveled: {distance_traveled:.1f}in")
+            left_speed = max(0, min(100, left_speed))
+            right_speed = max(0, min(100, right_speed))
             
-            time.sleep(0.05)  # 20ms loop timing
+            self.motor._raven.set_motor_speed_factor(self.motor._L, left_speed, reverse=True)
+            self.motor._raven.set_motor_speed_factor(self.motor._R, right_speed, reverse=False)
+            
+            time.sleep(0.01)
+        
+        self.motor.stop()
+        
+        # Report final position
+        final_left = abs(self.motor._raven.get_motor_encoder(self.motor._L))
+        final_right = abs(self.motor._raven.get_motor_encoder(self.motor._R))
+        actual_inches = ((final_left + final_right) / 2) / COUNTS_PER_INCH
+        
+        self.log(f"✅ Stopped {actual_inches:.1f}in past blue line edge")
+        return True
 
     def t7(self):
       """Grab - assumes can is already positioned at claw (after t5)."""
