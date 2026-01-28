@@ -57,9 +57,23 @@ class TestRunner:
                 # Calculate horizontal distance (same as in t5)
                 horiz_cm = get_horizontal_distance(depth_m * 100)
                 horiz_in = horiz_cm / 2.54
+                
+                # Check if LIDAR is available (camera has get_horizontal_distance method)
+                lidar_horiz_cm = None
+                if hasattr(self.cam, 'get_horizontal_distance'):
+                    lidar_horiz_cm = self.cam.get_horizontal_distance(x, y)
+                    if lidar_horiz_cm <= 0:
+                        lidar_horiz_cm = None
+                
                 self.clicked_pixel = (x, y)
-                self.clicked_depth_info = (depth_m, horiz_in, horiz_cm)
-                print(f"\n  [CLICK] Pixel ({x}, {y}): Depth={depth_m:.3f}m ({depth_m*100:.1f}cm) | Horizontal={horiz_in:.1f}in ({horiz_cm:.1f}cm)")
+                self.clicked_depth_info = (depth_m, horiz_in, horiz_cm, lidar_horiz_cm)
+                
+                print(f"\n  [CLICK] Pixel ({x}, {y}):")
+                print(f"    Depth Camera: {depth_m*100:.1f}cm ({depth_m:.3f}m)")
+                print(f"    Horizontal Distance: {horiz_in:.1f}in ({horiz_cm:.1f}cm)")
+                if lidar_horiz_cm is not None:
+                    lidar_horiz_in = lidar_horiz_cm / 2.54
+                    print(f"    LIDAR Horizontal: {lidar_horiz_in:.1f}in ({lidar_horiz_cm:.1f}cm)")
             else:
                 self.clicked_pixel = (x, y)
                 self.clicked_depth_info = None
@@ -84,16 +98,39 @@ class TestRunner:
             
             # Display depth info near clicked pixel
             if self.clicked_depth_info:
-                depth_m, horiz_in, horiz_cm = self.clicked_depth_info
-                info_text = f"({px},{py}): {depth_m*100:.1f}cm | H:{horiz_in:.1f}in"
-                # Draw text background
-                text_size = cv2.getTextSize(info_text, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)[0]
-                text_x = max(5, min(px - text_size[0]//2, 640 - text_size[0] - 5))
-                text_y = max(20, py - 15)
-                cv2.rectangle(disp, (text_x-2, text_y-text_size[1]-2), 
-                            (text_x+text_size[0]+2, text_y+2), (0, 0, 0), -1)
-                cv2.putText(disp, info_text, (text_x, text_y), 
-                           cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1)
+                depth_m, horiz_in, horiz_cm = self.clicked_depth_info[:3]
+                lidar_horiz_cm = self.clicked_depth_info[3] if len(self.clicked_depth_info) > 3 else None
+                depth_cm = depth_m * 100
+                
+                # Build text lines
+                lines = []
+                lines.append(f"Depth Camera: {depth_cm:.1f}cm ({depth_m:.3f}m)")
+                lines.append(f"Horizontal: {horiz_in:.1f}in ({horiz_cm:.1f}cm)")
+                if lidar_horiz_cm is not None:
+                    lidar_horiz_in = lidar_horiz_cm / 2.54
+                    lines.append(f"LIDAR: {lidar_horiz_in:.1f}in ({lidar_horiz_cm:.1f}cm)")
+                
+                # Calculate text sizes
+                text_sizes = [cv2.getTextSize(line, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)[0] for line in lines]
+                max_width = max(size[0] for size in text_sizes)
+                line_height = text_sizes[0][1]
+                total_height = len(lines) * (line_height + 2) - 2
+                
+                # Position text above clicked pixel
+                text_x = max(5, min(px - max_width//2, 640 - max_width - 5))
+                text_y = max(total_height + 5, py - 10)
+                
+                # Draw background rectangle
+                cv2.rectangle(disp, (text_x-3, text_y-total_height-3), 
+                            (text_x+max_width+3, text_y+3), (0, 0, 0), -1)
+                cv2.rectangle(disp, (text_x-3, text_y-total_height-3), 
+                            (text_x+max_width+3, text_y+3), (0, 255, 255), 1)
+                
+                # Draw text lines
+                for i, line in enumerate(lines):
+                    y_pos = text_y - (len(lines) - i - 1) * (line_height + 2)
+                    cv2.putText(disp, line, (text_x, y_pos), 
+                               cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1)
             else:
                 # No valid depth
                 info_text = f"({px},{py}): No depth"
