@@ -8,7 +8,8 @@ from raven import Raven
 from adafruit_bno08x.i2c import BNO08X_I2C
 from adafruit_bno08x import BNO_REPORT_ROTATION_VECTOR
 from config import (WHEEL_DIAMETER_INCHES, ENCODER_COUNTS_PER_REV,
-                    TURN_MAX_SPEED, TURN_MIN_SPEED, MOVE_MAX_SPEED, MOVE_MIN_SPEED, HEADING_KP)
+                    TURN_MAX_SPEED, TURN_MIN_SPEED, MOVE_MAX_SPEED, MOVE_MIN_SPEED, HEADING_KP,
+                    LIFT_SPEED, LIFT_UP_DURATION, LIFT_DOWN_DURATION)
 
 COUNTS_PER_INCH = ENCODER_COUNTS_PER_REV / (math.pi * WHEEL_DIAMETER_INCHES)
 
@@ -18,9 +19,11 @@ class Motor:
         self._imu = None
         self._L = Raven.MotorChannel.CH2
         self._R = Raven.MotorChannel.CH1
+        self._lift = Raven.MotorChannel.CH5  # Stepper motor for claw lift
+        self._lift_up = False  # Track lift state
 
     def _init(self):
-        if self._raven: 
+        if self._raven:
             # Ensure motors are stopped even if already initialized
             try:
                 self._raven.set_motor_speed_factor(self._L, 0)
@@ -39,7 +42,44 @@ class Motor:
             self._raven.set_motor_mode(m, Raven.MotorMode.DIRECT)
             self._raven.set_motor_torque_factor(m, 100)
             self._raven.set_motor_speed_factor(m, 0)
-        print("[MOTOR DEBUG] Motor initialization complete")
+        # Configure lift motor (CH5 stepper)
+        self._raven.set_motor_mode(self._lift, Raven.MotorMode.DIRECT)
+        self._raven.set_motor_torque_factor(self._lift, 100)
+        self._raven.set_motor_speed_factor(self._lift, 0)
+        print("[MOTOR DEBUG] Motor initialization complete (including lift)")
+
+    def lift_up(self):
+        """Lift claw up using CH5 stepper motor. Returns True if successful."""
+        if self._lift_up:
+            print("[LIFT] Already up")
+            return True
+        self._init()
+        print(f"[LIFT] Lifting up at speed {LIFT_SPEED} for {LIFT_UP_DURATION}s...")
+        self._raven.set_motor_speed_factor(self._lift, LIFT_SPEED, reverse=False)
+        time.sleep(LIFT_UP_DURATION)
+        self._raven.set_motor_speed_factor(self._lift, 0)
+        self._lift_up = True
+        print("[LIFT] Lift complete")
+        return True
+
+    def lift_down(self):
+        """Lower claw using CH5 stepper motor. Returns True if successful."""
+        if not self._lift_up:
+            print("[LIFT] Already down")
+            return True
+        self._init()
+        print(f"[LIFT] Lowering at speed {LIFT_SPEED} for {LIFT_DOWN_DURATION}s...")
+        self._raven.set_motor_speed_factor(self._lift, LIFT_SPEED, reverse=True)
+        time.sleep(LIFT_DOWN_DURATION)
+        self._raven.set_motor_speed_factor(self._lift, 0)
+        self._lift_up = False
+        print("[LIFT] Lower complete")
+        return True
+
+    def lift_stop(self):
+        """Stop lift motor."""
+        self._init()
+        self._raven.set_motor_speed_factor(self._lift, 0)
 
     def _stop(self):
         self._raven.set_motor_speed_factor(self._L, 0)
