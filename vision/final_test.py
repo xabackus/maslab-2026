@@ -261,16 +261,17 @@ class FinalAutonomous:
         MAX_STEERING = 8
         DRIVE_SPEED = 20
         MIN_DRIVE_SPEED = 12
-        BLUE_CROSSING_MARGIN_M = BLUE_CROSSING_MARGIN_INCHES / 39.37
+        BLUE_SAFETY_MARGIN_M = 5.0 / 39.37  # 5 inch safety margin
 
-        # Initial blue path check (like t5 in run_tests.py)
+        # Initial blue path check - only block if blue is CLOSER than can (with 5in margin)
         img, dets, blues = self.frame()
         if img is not None:
             can = get_best_can(dets)
             if can and can.depth_m > 0 and blues:
                 for b in blues:
-                    if 0 < b.depth_m < (can.depth_m + BLUE_CROSSING_MARGIN_M):
-                        self.log("Blue blocks path to can - aborting approach")
+                    # Blue blocks only if it's between us and the can (minus safety margin)
+                    if 0 < b.depth_m < (can.depth_m - BLUE_SAFETY_MARGIN_M):
+                        self.log(f"Blue blocks path (blue={b.depth_m*100:.0f}cm < can={can.depth_m*100:.0f}cm)")
                         return False
 
         self.motor._init()
@@ -456,11 +457,12 @@ class FinalAutonomous:
             can = get_best_can(dets)
 
             if can and can.confidence >= MIN_CONFIDENCE:
-                # Check if blue blocks path - only if blue is CLOSER than can
+                # Check if blue blocks path - only if blue is significantly CLOSER than can
                 blue_blocks = False
+                BLUE_MARGIN_M = 5.0 / 39.37  # 5 inch margin
                 if blues and can.depth_m > 0:
                     for b in blues:
-                        if 0 < b.depth_m < can.depth_m:  # Blue between us and can
+                        if 0 < b.depth_m < (can.depth_m - BLUE_MARGIN_M):
                             blue_blocks = True
                             break
 
@@ -719,12 +721,13 @@ class FinalAutonomous:
                     can = get_best_can(dets)
 
                 if can and can.confidence >= MIN_CONFIDENCE:
-                    # Check blue blocking - only block if blue is CLOSER than can
-                    # (i.e., blue is between robot and can)
+                    # Check blue blocking - only block if blue is significantly CLOSER than can
+                    # (i.e., blue is between robot and can, with 5 inch safety margin)
                     blue_blocks = False
+                    BLUE_MARGIN_M = 5.0 / 39.37  # 5 inch margin
                     if can.depth_m > 0 and blues:
                         for b in blues:
-                            if 0 < b.depth_m < can.depth_m:  # Blue is between us and can
+                            if 0 < b.depth_m < (can.depth_m - BLUE_MARGIN_M):
                                 blue_blocks = True
                                 break
 
