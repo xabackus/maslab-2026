@@ -892,40 +892,89 @@ class TestRunner:
         # Let things settle after turn
         time.sleep(0.3)
         
-        # Phase 3: Search for zone (scan FOV)
-        self.log(f"Searching for {zone_name}...")
-        zone_found = None
+        # Phase 3: Continuous search for zone while moving forward (like t8)
+        self.log(f"Searching for {zone_name} while moving forward...")
         
-        for search_iter in range(12):
+        # Initialize motors and reset encoders for search
+        self.motor._init()
+        self.motor._raven.set_motor_encoder(self.motor._L, 0)
+        self.motor._raven.set_motor_encoder(self.motor._R, 0)
+        
+        # Search parameters (like t8)
+        import math
+        from config import WHEEL_DIAMETER_INCHES, ENCODER_COUNTS_PER_REV
+        COUNTS_PER_INCH = ENCODER_COUNTS_PER_REV / (math.pi * WHEEL_DIAMETER_INCHES)
+        search_speed = MOVE_MAX_SPEED  # Maximum speed for search
+        max_search_distance_inches = 60  # Maximum distance to search before giving up
+        max_search_counts = max_search_distance_inches * COUNTS_PER_INCH
+        
+        target_zone_name = f"{color}_zone"
+        zone_found = None
+        consecutive_detections = 0
+        required_consecutive = 2  # Need 2 consecutive detections to lock on
+        
+        loop_count = 0
+        while True:
             if self.abort:
+                self.motor.stop()
                 return False
             
+            loop_count += 1
+            
+            # Get frame and process detections (while moving!)
             img, dets, blues = self.frame()
-            if img is None:
-                time.sleep(0.1)
-                continue
             
-            # Look for matching zone - exact match (e.g., green_zone)
-            target_zone_name = f"{color}_zone"
-            zones = [d for d in dets if d.is_zone and d.class_name == target_zone_name and d.depth_m > 0]
-            if zones:
-                # Find nearest zone (smallest depth)
-                zone_found = min(zones, key=lambda z: z.depth_m)
-                zone_h_in = get_horizontal_distance(zone_found.depth_m * 100) / 2.54
-                self.log(f"Found {zone_found.class_name} at {zone_h_in:.1f}in")
-                break
+            # Check encoder distance
+            left_counts = abs(self.motor._raven.get_motor_encoder(self.motor._L))
+            right_counts = abs(self.motor._raven.get_motor_encoder(self.motor._R))
+            avg_counts = (left_counts + right_counts) / 2
+            distance_moved = avg_counts / COUNTS_PER_INCH
             
-            # Turn 30 degrees to search
-            if search_iter < 11:  # Don't turn on last iteration
+            # Check if we've searched far enough
+            if avg_counts >= max_search_counts:
                 self.motor.stop()
-                time.sleep(0.1)
-                try:
-                    self.motor.turn(30)
-                    time.sleep(0.3)
-                except Exception as e:
-                    self.log(f"Search turn error: {e}")
+                self.log(f"Max search distance reached ({distance_moved:.1f}in) - zone not found")
+                return False
+            
+            # Check for blue boundaries (safety check)
+            if blues:
+                safe, nearest_blue_dist = self.blue_safe(blues)
+                if not safe:
+                    # Blue boundary too close - stop and avoid
+                    self.motor.stop()
+                    nearest_blue_cm = nearest_blue_dist * 100
+                    self.log(f"⚠️ BLUE BOUNDARY at {nearest_blue_cm:.0f}cm! Stopping search...")
+                    return False
+            
+            # Look for matching zone while moving
+            if img is not None and dets:
+                zones = [d for d in dets if d.is_zone and d.class_name == target_zone_name and d.depth_m > 0]
+                
+                if zones:
+                    consecutive_detections += 1
+                    
+                    # Log periodically
+                    if loop_count % 20 == 0:
+                        self.log(f"Searching... {distance_moved:.1f}in | Zone detected: {target_zone_name} ({consecutive_detections}/{required_consecutive})")
+                    
+                    # Lock on when we have consecutive detections
+                    if consecutive_detections >= required_consecutive:
+                        zone_found = min(zones, key=lambda z: z.depth_m)
+                        zone_h_in = get_horizontal_distance(zone_found.depth_m * 100) / 2.54
+                        self.motor.stop()  # Stop immediately when zone is locked
+                        self.log(f"🔒 LOCKED ON: {zone_found.class_name} at {zone_h_in:.1f}in!")
+                        break
+                else:
+                    consecutive_detections = 0  # Reset if no zone detected
+            else:
+                consecutive_detections = 0  # Reset if no detections
+            
+            # Continue moving forward while searching (straight line, encoder correction only)
+            _, _, _ = self.motor.drive_forward_continuous(search_speed, 0)
+            time.sleep(0.02)  # Fast loop - 20ms (~50fps processing)
         
         if zone_found is None:
+            self.motor.stop()
             self.log(f"Zone {zone_name} not found after search")
             return False
         
