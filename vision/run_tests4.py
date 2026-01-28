@@ -2014,7 +2014,7 @@ class TestRunner:
         - Stop when no more cans found
         """
         print("\n" + "="*60)
-        print("=== [S] SCRIMMAGE MODE - AUTONOMOUS ===")
+        print("=== [C] SCRIMMAGE MODE - AUTONOMOUS ===")
         print("="*60)
         self.abort = False
         cans_deposited = 0
@@ -2026,6 +2026,13 @@ class TestRunner:
         self.clicked_depth_info = None
         cv2.setMouseCallback('Tests', self._mouse_callback)
 
+        # Ensure claw is open at start
+        self.log("Opening claw (ensuring default open state)...")
+        self.motor.stop()
+        time.sleep(0.3)
+        self.claw.open()
+        time.sleep(0.5)
+
         while not self.abort:
             print(f"\n{'='*50}")
             print(f"  SCRIMMAGE RUN #{run_number} (deposited: {cans_deposited})")
@@ -2033,42 +2040,92 @@ class TestRunner:
 
             # ============================================================
             # PHASE 1: SEARCH FOR CAN
-            # First run: fast burst (30in), subsequent runs: slower (10in)
+            # First run: fast burst, subsequent runs: drive forward then slow turn to scan
             # ============================================================
-            if run_number == 1:
-                fast_start = FAST_START_INCHES  # Use config value for first run
-            else:
-                fast_start = 10  # Slower on subsequent runs (already near things)
-
-            self.log(f"Run #{run_number}: Searching (fast_start={fast_start}in)...")
             self.can_color = None  # Reset color each run
-
-            # Search with retry logic - if no can, turn and try again
             can_found = None
-            for search_attempt in range(MAX_SEARCH_RETRIES + 1):
-                if self.abort:
-                    break
 
-                can, dist = self._search_for_can_continuous(
-                    target_color=None,  # Any color
-                    max_distance_inches=70,
-                    fast_start_inches=fast_start if search_attempt == 0 else 0
-                )
+            if run_number == 1:
+                # FIRST RUN: Fast burst then scan while moving
+                fast_start = FAST_START_INCHES
+                self.log(f"Run #1: Fast search (fast_start={fast_start}in)...")
 
-                if can:
-                    can_found = can
-                    break
+                for search_attempt in range(MAX_SEARCH_RETRIES + 1):
+                    if self.abort:
+                        break
 
-                # No can found - turn 90 degrees and try again
-                if search_attempt < MAX_SEARCH_RETRIES:
-                    self.log(f"No can found, turning 90° to search more (attempt {search_attempt + 1}/{MAX_SEARCH_RETRIES})...")
-                    self.motor.stop()
-                    time.sleep(0.2)
-                    try:
-                        self.motor.turn(90)
-                    except Exception as e:
-                        self.log(f"Turn error: {e}")
-                    time.sleep(0.3)
+                    can, dist = self._search_for_can_continuous(
+                        target_color=None,
+                        max_distance_inches=70,
+                        fast_start_inches=fast_start if search_attempt == 0 else 0
+                    )
+
+                    if can:
+                        can_found = can
+                        break
+
+                    if search_attempt < MAX_SEARCH_RETRIES:
+                        self.log(f"No can found, turning 90° (attempt {search_attempt + 1}/{MAX_SEARCH_RETRIES})...")
+                        self.motor.stop()
+                        time.sleep(0.2)
+                        try:
+                            self.motor.turn(90)
+                        except Exception as e:
+                            self.log(f"Turn error: {e}")
+                        time.sleep(0.3)
+            else:
+                # SUBSEQUENT RUNS: Drive forward slower, then turn slowly to scan
+                self.log(f"Run #{run_number}: Drive forward 20in, then slow turn to scan...")
+
+                # Drive forward at slower speed first
+                self.motor.stop()
+                time.sleep(0.2)
+                try:
+                    self.motor.move(20)  # Drive forward 20 inches
+                except Exception as e:
+                    self.log(f"Forward drive error: {e}")
+                time.sleep(0.2)
+
+                # Now turn slowly and scan for cans
+                for search_attempt in range(MAX_SEARCH_RETRIES + 1):
+                    if self.abort:
+                        break
+
+                    # Scan current FOV first (no movement)
+                    self.log(f"Scanning FOV (attempt {search_attempt + 1})...")
+                    for _ in range(10):  # Check 10 frames
+                        img, dets, blues = self.frame()
+                        t = get_best_can(dets)
+                        if t and t.confidence >= MIN_CONFIDENCE:
+                            can_found = t
+                            self.can_color = t.class_name.replace('_can', '')
+                            self.log(f"🔒 Found {t.class_name}!")
+                            break
+                        time.sleep(0.05)
+
+                    if can_found:
+                        break
+
+                    # No can in FOV - try searching while moving slower
+                    can, dist = self._search_for_can_continuous(
+                        target_color=None,
+                        max_distance_inches=40,  # Shorter search distance
+                        fast_start_inches=0  # No fast start
+                    )
+
+                    if can:
+                        can_found = can
+                        break
+
+                    if search_attempt < MAX_SEARCH_RETRIES:
+                        self.log(f"No can found, turning 60° slowly (attempt {search_attempt + 1}/{MAX_SEARCH_RETRIES})...")
+                        self.motor.stop()
+                        time.sleep(0.2)
+                        try:
+                            self.motor.turn(60)  # Smaller turn angle
+                        except Exception as e:
+                            self.log(f"Turn error: {e}")
+                        time.sleep(0.3)
 
             if can_found is None:
                 self.log(f"No more cans found after {MAX_SEARCH_RETRIES} search attempts")
@@ -2161,16 +2218,17 @@ class TestRunner:
             cans_deposited += 1
             self.log(f"✅ Deposited can #{cans_deposited}!")
 
-            # Back up from zone
+            # Force motor reinitialization after claw
             time.sleep(0.3)
+            self.motor._raven = None
+            time.sleep(0.3)
+
+            # Back up MORE from zone before turning (avoid knocking can over)
+            self.log("Backing up 15in from zone...")
             try:
-                self.motor.move(-6)
+                self.motor.move(-15)  # Back up 15 inches to clear the can
             except Exception as e:
                 self.log(f"Backup error: {e}")
-            time.sleep(0.2)
-
-            # Force motor reinitialization after claw
-            self.motor._raven = None
             time.sleep(0.3)
 
             # ============================================================
