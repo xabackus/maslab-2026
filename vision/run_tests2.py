@@ -808,62 +808,40 @@ class TestRunner:
             if img is not None:
                 self._display_search_frame(img, dets, blues, loop_count, distance_moved)
             
-            # Look for cans while moving
+            # Look for cans while moving (exactly like old working version)
             if img is not None and dets:
-                # Debug: log all cans detected
-                all_cans = [d for d in dets if d.is_can]
-                if all_cans and loop_count % 20 == 0:  # Log every 20 frames
-                    for c in all_cans:
-                        self.log(f"Can seen: {c.class_name} conf:{c.confidence:.0%} depth:{c.depth_m*100:.0f}cm" if c.depth_m > 0 else f"Can seen: {c.class_name} conf:{c.confidence:.0%} NO DEPTH")
-                
                 t = get_best_can(dets)
                 
-                if t:
-                    # Log why can might not be used
-                    if t.confidence < MIN_CONFIDENCE:
-                        if loop_count % 20 == 0:
-                            self.log(f"Can {t.class_name} confidence too low: {t.confidence:.0%} < {MIN_CONFIDENCE:.0%}")
-                        consecutive_detections = 0
-                    elif t.depth_m <= 0:
-                        if loop_count % 20 == 0:
-                            self.log(f"Can {t.class_name} has no valid depth")
-                        consecutive_detections = 0
-                    else:
-                        # Check if blue blocks path to can (with 12 inch margin - robot needs to be fully over)
-                        # Add 12 inches (0.3048m) to target depth to allow crossing blue lines further away
-                        BLUE_CROSSING_MARGIN_M = 12.0 / 39.37  # 12 inches in meters
-                        blue_blocks = False
-                        if blues:
-                            for b in blues:
-                                if 0 < b.depth_m < (t.depth_m + BLUE_CROSSING_MARGIN_M):
-                                    blue_blocks = True
-                                    break
-                        
-                        if not blue_blocks:
-                            consecutive_detections += 1
-                            
-                            # Display search status
-                            if loop_count % 10 == 0:  # Log every 10th frame
-                                self.log(f"Searching... {distance_moved:.1f}in | Can detected: {t.class_name} ({consecutive_detections}/{required_consecutive})")
-                            
-                            # Lock on when we have consecutive detections
-                            if consecutive_detections >= required_consecutive:
-                                can_found = t
-                                self.can_color = t.class_name.replace('_can', '')
-                                self.motor.stop()  # Stop immediately when can is locked
-                                self.log(f"🔒 LOCKED ON: {t.class_name} at {distance_moved:.1f}in!")
+                if t and t.confidence >= MIN_CONFIDENCE:
+                    # Check if blue blocks path to can (with 12 inch margin - robot needs to be fully over)
+                    # Add 12 inches (0.3048m) to target depth to allow crossing blue lines further away
+                    BLUE_CROSSING_MARGIN_M = 12.0 / 39.37  # 12 inches in meters
+                    blue_blocks = False
+                    if blues and t.depth_m > 0:
+                        for b in blues:
+                            if 0 < b.depth_m < (t.depth_m + BLUE_CROSSING_MARGIN_M):
+                                blue_blocks = True
                                 break
-                        else:
-                            if loop_count % 20 == 0:
-                                self.log(f"Blue blocks path to {t.class_name}")
-                            consecutive_detections = 0  # Reset if blue blocks path
+                    
+                    if not blue_blocks:
+                        consecutive_detections += 1
+                        
+                        # Display search status
+                        if loop_count % 10 == 0:  # Log every 10th frame
+                            self.log(f"Searching... {distance_moved:.1f}in | Can detected: {t.class_name} ({consecutive_detections}/{required_consecutive})")
+                        
+                        # Lock on when we have consecutive detections
+                        if consecutive_detections >= required_consecutive:
+                            can_found = t
+                            self.can_color = t.class_name.replace('_can', '')
+                            self.motor.stop()  # Stop immediately when can is locked
+                            self.log(f"🔒 LOCKED ON: {t.class_name} at {distance_moved:.1f}in!")
+                            break
+                    else:
+                        consecutive_detections = 0  # Reset if blue blocks path
                 else:
-                    if loop_count % 50 == 0:  # Log occasionally
-                        self.log(f"No valid can from get_best_can() - {len(all_cans)} cans detected")
                     consecutive_detections = 0  # Reset if no good can
             else:
-                if loop_count % 50 == 0:  # Log occasionally
-                    self.log(f"No detections - img:{img is not None} dets:{len(dets) if dets else 0}")
                 consecutive_detections = 0  # Reset if no detections
             
             # Check max distance AFTER can detection (only stop if no can locked on)
