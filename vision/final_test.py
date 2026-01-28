@@ -321,10 +321,10 @@ class FinalAutonomous:
             # Check if at blind spot threshold
             if depth_cm <= BLIND_SPOT_DEPTH_CM:
                 self.motor.stop()
-                # Calculate dynamic blind drive distance
-                blind_distance = self._calculate_blind_drive_distance(depth_cm)
+                # Fixed blind drive like t5 (7.48 inches)
+                self.log(f"Depth {depth_cm:.1f}cm - blind drive {LOST_CAN_BLIND_DRIVE_INCHES:.2f}in...")
                 time.sleep(0.1)
-                return self._do_blind_drive(blind_distance)
+                return self._do_blind_drive(LOST_CAN_BLIND_DRIVE_INCHES)
 
             # Visual steering
             steering = -x_offset * STEERING_KP
