@@ -448,30 +448,19 @@ class FinalAutonomous:
         """Scan current FOV for cans. Returns can if found, None otherwise."""
         self.log(f"Scanning {direction_name}...")
 
-        for frame_num in range(15):  # Check multiple frames
+        for _ in range(15):  # Check multiple frames
             if self.abort:
                 return None
 
             img, dets, blues = self.frame()
-
-            # Check for cans with and without depth
-            all_cans = [d for d in dets if d.is_can]
-            cans_with_depth = [d for d in all_cans if d.depth_m > 0]
-
-            # If cans detected but no depth, use highest confidence can
-            if all_cans and not cans_with_depth:
-                can = max(all_cans, key=lambda d: d.confidence)
-                self.log(f"  {direction_name}: Can detected but depth=0 (conf={can.confidence:.2f})")
-            else:
-                can = get_best_can(dets)
+            can = get_best_can(dets)
 
             if can and can.confidence >= MIN_CONFIDENCE:
-                # Check if blue blocks path
+                # Check if blue blocks path - only if blue is CLOSER than can
                 blue_blocks = False
                 if blues and can.depth_m > 0:
-                    margin_m = BLUE_CROSSING_MARGIN_INCHES / 39.37
                     for b in blues:
-                        if 0 < b.depth_m < (can.depth_m + margin_m):
+                        if 0 < b.depth_m < can.depth_m:  # Blue between us and can
                             blue_blocks = True
                             break
 
@@ -718,40 +707,26 @@ class FinalAutonomous:
                         self.motor._raven.set_motor_encoder(self.motor._R, 0)
                         continue
 
-            # Look for cans
+            # Look for cans (same logic as run_tests.py _search_for_can_continuous)
             if img is not None and dets:
                 can = None
-
-                # First, check if ANY cans are detected (for debugging)
-                all_cans = [d for d in dets if d.is_can]
-                cans_with_depth = [d for d in all_cans if d.depth_m > 0]
-
-                # Log detection status periodically
-                if all_cans and not cans_with_depth:
-                    # Cans detected but no valid depth - this is the bug!
-                    self.log(f"WARNING: {len(all_cans)} can(s) detected but depth=0! Using fallback...")
-                    # Use the can with highest confidence even without depth
-                    can = max(all_cans, key=lambda d: d.confidence)
-                elif target_color:
+                if target_color:
+                    # Filter by target color
                     target_name = f"{target_color}_can"
-                    for d in dets:
-                        if d.is_can and d.class_name == target_name and d.depth_m > 0:
-                            can = d
-                            break
+                    candidates = [d for d in dets if d.is_can and d.class_name == target_name and d.depth_m > 0]
+                    can = min(candidates, key=lambda c: c.depth_m) if candidates else None
                 else:
                     can = get_best_can(dets)
 
                 if can and can.confidence >= MIN_CONFIDENCE:
-                    # Check blue blocking (only if we have valid depth)
+                    # Check blue blocking - only block if blue is CLOSER than can
+                    # (i.e., blue is between robot and can)
                     blue_blocks = False
-                    if can.depth_m > 0:
-                        margin_m = BLUE_CROSSING_MARGIN_INCHES / 39.37
-                        if blues:
-                            for b in blues:
-                                if 0 < b.depth_m < (can.depth_m + margin_m):
-                                    blue_blocks = True
-                                    break
-                    # If no depth, can't check blue blocking - assume safe
+                    if can.depth_m > 0 and blues:
+                        for b in blues:
+                            if 0 < b.depth_m < can.depth_m:  # Blue is between us and can
+                                blue_blocks = True
+                                break
 
                     if not blue_blocks:
                         consecutive_detections += 1
@@ -760,8 +735,7 @@ class FinalAutonomous:
                             if not self.can_color:
                                 self.can_color = can.class_name.replace('_can', '')
                             self.motor.stop()
-                            depth_info = f"{can.depth_m*100:.0f}cm" if can.depth_m > 0 else "no depth"
-                            self.log(f"LOCKED ON: {can.class_name} at {distance_moved:.1f}in ({depth_info})!")
+                            self.log(f"LOCKED ON: {can.class_name} at {distance_moved:.1f}in!")
                             return can, distance_moved
                     else:
                         consecutive_detections = 0
