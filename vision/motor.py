@@ -7,9 +7,11 @@ import busio
 from raven import Raven
 from adafruit_bno08x.i2c import BNO08X_I2C
 from adafruit_bno08x import BNO_REPORT_ROTATION_VECTOR
+from adafruit_motor import stepper
+from adafruit_motorkit import MotorKit
 from config import (WHEEL_DIAMETER_INCHES, ENCODER_COUNTS_PER_REV,
                     TURN_MAX_SPEED, TURN_MIN_SPEED, MOVE_MAX_SPEED, MOVE_MIN_SPEED, HEADING_KP,
-                    LIFT_SPEED, LIFT_UP_DURATION, LIFT_DOWN_DURATION)
+                    LIFT_STEPS, LIFT_STEP_DELAY)
 
 COUNTS_PER_INCH = ENCODER_COUNTS_PER_REV / (math.pi * WHEEL_DIAMETER_INCHES)
 
@@ -19,7 +21,8 @@ class Motor:
         self._imu = None
         self._L = Raven.MotorChannel.CH2
         self._R = Raven.MotorChannel.CH1
-        self._lift = Raven.MotorChannel.CH5  # Stepper motor for claw lift
+        self._lift_power = Raven.MotorChannel.CH5  # 12V power supply to Adafruit HAT
+        self._stepper_kit = None  # Adafruit MotorKit for stepper control
         self._lift_up = False  # Track lift state
 
     def _init(self):
@@ -42,44 +45,84 @@ class Motor:
             self._raven.set_motor_mode(m, Raven.MotorMode.DIRECT)
             self._raven.set_motor_torque_factor(m, 100)
             self._raven.set_motor_speed_factor(m, 0)
-        # Configure lift motor (CH5 stepper)
-        self._raven.set_motor_mode(self._lift, Raven.MotorMode.DIRECT)
-        self._raven.set_motor_torque_factor(self._lift, 100)
-        self._raven.set_motor_speed_factor(self._lift, 0)
-        print("[MOTOR DEBUG] Motor initialization complete (including lift)")
+        # Configure CH5 as 12V power supply for Adafruit HAT (not a motor!)
+        self._raven.set_motor_mode(self._lift_power, Raven.MotorMode.DIRECT)
+        self._raven.set_motor_torque_factor(self._lift_power, 100)
+        self._raven.set_motor_speed_factor(self._lift_power, 0)  # Power OFF initially
+        print("[MOTOR DEBUG] Motor initialization complete")
+
+    def _init_stepper(self):
+        """Initialize stepper motor via Adafruit HAT. Must call _init() first."""
+        if self._stepper_kit is not None:
+            return  # Already initialized
+
+        self._init()
+
+        # Turn ON 12V power to Adafruit HAT via CH5
+        print("[LIFT] Powering Adafruit HAT via CH5...")
+        self._raven.set_motor_speed_factor(self._lift_power, 100, reverse=False)
+        time.sleep(0.5)  # Let HAT power up
+
+        # Initialize Adafruit MotorKit
+        print("[LIFT] Initializing Adafruit MotorKit...")
+        try:
+            self._stepper_kit = MotorKit(i2c=board.I2C())
+            print("[LIFT] Stepper ready (using stepper2 = M3/M4)")
+        except Exception as e:
+            print(f"[LIFT] Error initializing MotorKit: {e}")
+            self._raven.set_motor_speed_factor(self._lift_power, 0)
+            raise
 
     def lift_up(self):
-        """Lift claw up using CH5 stepper motor. Returns True if successful."""
+        """Lift claw up using stepper motor. Returns True if successful."""
         if self._lift_up:
             print("[LIFT] Already up")
             return True
-        self._init()
-        print(f"[LIFT] Lifting up at speed {LIFT_SPEED} for {LIFT_UP_DURATION}s...")
-        self._raven.set_motor_speed_factor(self._lift, LIFT_SPEED, reverse=False)
-        time.sleep(LIFT_UP_DURATION)
-        self._raven.set_motor_speed_factor(self._lift, 0)
-        self._lift_up = True
-        print("[LIFT] Lift complete")
-        return True
+
+        try:
+            self._init_stepper()
+            print(f"[LIFT] Lifting up ({LIFT_STEPS} steps, delay {LIFT_STEP_DELAY}s)...")
+
+            for i in range(LIFT_STEPS):
+                self._stepper_kit.stepper2.onestep(direction=stepper.FORWARD, style=stepper.DOUBLE)
+                time.sleep(LIFT_STEP_DELAY)
+
+            self._lift_up = True
+            print("[LIFT] Lift complete")
+            return True
+
+        except Exception as e:
+            print(f"[LIFT] Error: {e}")
+            return False
 
     def lift_down(self):
-        """Lower claw using CH5 stepper motor. Returns True if successful."""
+        """Lower claw using stepper motor. Returns True if successful."""
         if not self._lift_up:
             print("[LIFT] Already down")
             return True
-        self._init()
-        print(f"[LIFT] Lowering at speed {LIFT_SPEED} for {LIFT_DOWN_DURATION}s...")
-        self._raven.set_motor_speed_factor(self._lift, LIFT_SPEED, reverse=True)
-        time.sleep(LIFT_DOWN_DURATION)
-        self._raven.set_motor_speed_factor(self._lift, 0)
-        self._lift_up = False
-        print("[LIFT] Lower complete")
-        return True
+
+        try:
+            self._init_stepper()
+            print(f"[LIFT] Lowering ({LIFT_STEPS} steps, delay {LIFT_STEP_DELAY}s)...")
+
+            for i in range(LIFT_STEPS):
+                self._stepper_kit.stepper2.onestep(direction=stepper.BACKWARD, style=stepper.DOUBLE)
+                time.sleep(LIFT_STEP_DELAY)
+
+            self._lift_up = False
+            print("[LIFT] Lower complete")
+            return True
+
+        except Exception as e:
+            print(f"[LIFT] Error: {e}")
+            return False
 
     def lift_stop(self):
-        """Stop lift motor."""
-        self._init()
-        self._raven.set_motor_speed_factor(self._lift, 0)
+        """Release stepper and cut power to HAT."""
+        if self._stepper_kit:
+            self._stepper_kit.stepper2.release()
+        if self._raven:
+            self._raven.set_motor_speed_factor(self._lift_power, 0)
 
     def _stop(self):
         self._raven.set_motor_speed_factor(self._L, 0)
