@@ -622,7 +622,17 @@ class TestRunner:
         cv2.setMouseCallback('Tests', lambda *args: None)
         
         # Call t5() approach - it will handle the rest
-        return self.t5()
+        approach_success = self.t5()
+        
+        if not approach_success:
+            self.log("Approach failed - stopping sequence")
+            return False
+        
+        # After successfully approaching can, navigate to zone (t10)
+        self.log("Approach successful - transitioning to zone navigation...")
+        zone_success = self.t10()
+        
+        return zone_success
 
     def t9(self):
         """Zone Navigation: 180 turn + path finding to nearest same-color zone."""
@@ -830,7 +840,7 @@ class TestRunner:
             right_speed = MAX_DRIVE_SPEED - encoder_correction
             
             left_speed = max(0, min(100, left_speed))
-            right_speed = max(0, min(100, right_speed))
+            right_speed = max(0, m ain(100, right_speed))
             
             self.motor._raven.set_motor_speed_factor(self.motor._L, left_speed, reverse=True)
             self.motor._raven.set_motor_speed_factor(self.motor._R, right_speed, reverse=False)
