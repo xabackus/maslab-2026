@@ -101,7 +101,7 @@ LIFT_DOWN_DURATION = _log.get('LIFT_DOWN_DURATION', 1.5)
 CAN_HEIGHT_INCHES = _log.get('CAN_HEIGHT_INCHES', 4.5)
 
 # Multi-can search strategy
-FAST_START_INCHES = _log.get('FAST_START_INCHES', 20)
+FAST_START_INCHES = _log.get('FAST_START_INCHES', 30)
 MAX_CANS_TO_COLLECT = _log.get('MAX_CANS_TO_COLLECT', 3)
 
 # Detection thresholds 
