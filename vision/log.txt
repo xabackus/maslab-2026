@@ -36,11 +36,10 @@ CLAW_CLOSE_POSITION = 80       # Servo degrees for closed (-90 to 90)
 CLAW_REACH_INCHES = 8          # How far claw extends from robot front
 
 # =============================================================================
-# LIFT MOTOR CONFIGURATION (CH5 stepper for stacking)
+# LIFT STEPPER CONFIGURATION (CH5 powers Adafruit HAT, stepper on M3/M4)
 # =============================================================================
-LIFT_SPEED = 50                # Lift motor speed (0-100)
-LIFT_UP_DURATION = 1.5         # Seconds to run lift up
-LIFT_DOWN_DURATION = 1.5       # Seconds to run lift down
+LIFT_STEPS = 500               # Number of stepper steps for full lift
+LIFT_STEP_DELAY = 0.02         # Delay between steps (smaller = faster)
 CAN_HEIGHT_INCHES = 4.5        # Height of one can
 
 # =============================================================================
