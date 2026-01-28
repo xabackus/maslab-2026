@@ -723,7 +723,7 @@ class TestRunner:
       print("\n=== [7] Grab Sequence ===")
       # Stop motors before claw operation
       self.motor.stop()
-      time.sleep(0.2)
+      time.sleep(0.5)  # Extended delay for voltage stabilization before claw
 
       # Just grab - t5() already positioned the can
       self.claw.open()
@@ -1762,23 +1762,62 @@ class TestRunner:
         img, dets, blues = self.frame()
         if img is not None:
             self._show_can_found(img, dets, can)
-        time.sleep(0.5)
+        time.sleep(0.3)
 
-        # Approach first can - USE t5() DIRECTLY (exactly like t8 does)
-        self.log("Approaching first can (using t5)...")
-        self.motor._init()
-        self.motor._raven.set_motor_encoder(self.motor._L, 0)
-        self.motor._raven.set_motor_encoder(self.motor._R, 0)
+        # Approach first can with RETRY LOOP
+        # If t5 fails (can lost), back up and re-detect
+        MAX_APPROACH_RETRIES = 5
+        approach_success = False
 
-        if not self.t5():  # Use actual t5, not simplified helper
-            self.log("Failed to approach first can")
+        for retry in range(MAX_APPROACH_RETRIES):
+            self.log(f"Approaching first can (using t5)... attempt {retry + 1}/{MAX_APPROACH_RETRIES}")
+            self.motor._init()
+            self.motor._raven.set_motor_encoder(self.motor._L, 0)
+            self.motor._raven.set_motor_encoder(self.motor._R, 0)
+
+            if self.t5():  # Use actual t5
+                approach_success = True
+                break
+
+            # t5 failed - back up in small increments until can detected
+            self.log(f"Lost can! Backing up to re-detect...")
+            self.motor.stop()
+            time.sleep(0.1)
+
+            # Back up in 3in increments until we see the can (max 15in total)
+            t = None
+            for backup_step in range(5):
+                try:
+                    self.motor.move(-3)  # Back up 3 inches
+                except Exception as e:
+                    self.log(f"Backup error: {e}")
+                    break
+                time.sleep(0.1)
+
+                # Check if we can see the can now
+                img, dets, blues = self.frame()
+                t = get_best_can(dets)
+                if t:
+                    self.log(f"Re-detected {t.class_name} after {(backup_step+1)*3}in backup!")
+                    if img is not None:
+                        self._show_can_found(img, dets, t)
+                    time.sleep(0.2)
+                    break
+                else:
+                    self.log(f"Backed up {(backup_step+1)*3}in - no can yet...")
+
+            if not t:
+                self.log("Still no can after backup - trying approach anyway...")
+
+        if not approach_success:
+            self.log("Failed to approach first can after retries")
             cv2.setMouseCallback('Tests', lambda *args: None)
             return False
 
         # Grab first can (like t7)
         self.log("Grabbing first can...")
         self.motor.stop()
-        time.sleep(0.2)
+        time.sleep(0.5)  # Extended delay for voltage stabilization before claw
         self.claw.open()
         time.sleep(0.5)
         self.claw.close()
@@ -1834,13 +1873,51 @@ class TestRunner:
                 self._show_can_found(img, dets, can)
             time.sleep(0.5)
 
-            # Approach using t5() - EXACTLY like t8 does (same logic for ALL cans)
-            self.log(f"Approaching {self.can_color} can #{cans_collected + 1} (using t5)...")
-            self.motor._init()
-            self.motor._raven.set_motor_encoder(self.motor._L, 0)
-            self.motor._raven.set_motor_encoder(self.motor._R, 0)
+            # Approach using t5() with RETRY LOOP (same as first can)
+            approach_success = False
+            for retry in range(MAX_APPROACH_RETRIES):
+                self.log(f"Approaching {self.can_color} can #{cans_collected + 1} (using t5)... attempt {retry + 1}/{MAX_APPROACH_RETRIES}")
+                self.motor._init()
+                self.motor._raven.set_motor_encoder(self.motor._L, 0)
+                self.motor._raven.set_motor_encoder(self.motor._R, 0)
 
-            if not self.t5():  # Use actual t5, same as first can
+                if self.t5():  # Use actual t5
+                    approach_success = True
+                    break
+
+                # t5 failed - back up in small increments until can detected
+                self.log(f"Lost can! Backing up to re-detect...")
+                self.motor.stop()
+                time.sleep(0.1)
+
+                # Back up in 3in increments until we see the can (max 15in total)
+                target_name = f"{self.can_color}_can"
+                t = None
+                for backup_step in range(5):
+                    try:
+                        self.motor.move(-3)  # Back up 3 inches
+                    except Exception as e:
+                        self.log(f"Backup error: {e}")
+                        break
+                    time.sleep(0.1)
+
+                    # Check if we can see the can now
+                    img, dets, blues = self.frame()
+                    for d in dets:
+                        if d.is_can and d.class_name == target_name:
+                            t = d
+                            break
+                    if t:
+                        self.log(f"Re-detected {t.class_name} after {(backup_step+1)*3}in backup!")
+                        time.sleep(0.2)
+                        break
+                    else:
+                        self.log(f"Backed up {(backup_step+1)*3}in - no can yet...")
+
+                if not t:
+                    self.log("Still no can after backup - trying approach anyway...")
+
+            if not approach_success:
                 self.log("Failed to approach - proceeding to zone")
                 break
 
@@ -1848,7 +1925,7 @@ class TestRunner:
             # Step 1: DROP the can we're holding (onto the can below)
             self.log("Dropping held can onto target can...")
             self.motor.stop()
-            time.sleep(0.3)
+            time.sleep(0.5)  # Extended delay for voltage stabilization before claw
             self.claw.open()  # Release/drop
             time.sleep(0.5)
 
@@ -1861,6 +1938,8 @@ class TestRunner:
 
             # Step 3: GRAB the stack (claw grabs bottom can with dropped can on top)
             self.log("Grabbing the stack...")
+            self.motor.stop()
+            time.sleep(0.5)  # Extended delay for voltage stabilization before claw
             self.claw.close()
             time.sleep(0.5)
             cans_collected += 1
@@ -1896,11 +1975,12 @@ class TestRunner:
         # Release all cans
         self.log("Releasing cans...")
         self.motor.stop()
-        time.sleep(0.1)
+        time.sleep(0.5)  # Extended delay for voltage stabilization before claw
         self.claw.open()
         time.sleep(0.5)
 
-        # Back up
+        # Back up (need recovery delay after claw operation)
+        time.sleep(0.3)  # Recovery delay after claw before motor
         self.motor.move(-6)
 
         self.log(f"✅ MULTI-CAN COMPLETE! Deposited {cans_collected} {self.can_color} cans!")
@@ -1925,9 +2005,10 @@ class TestRunner:
                 self.motor.move(h_in - 6); time.sleep(0.3)
         # Stop motors before opening claw, then add recovery delay
         self.motor.stop()
-        time.sleep(0.1)
-        self.claw.open(); time.sleep(0.5)
-        time.sleep(0.2)  # Recovery delay after claw operation
+        time.sleep(0.5)  # Extended delay for voltage stabilization before claw
+        self.claw.open()
+        time.sleep(0.5)
+        time.sleep(0.3)  # Recovery delay after claw operation before motor
         self.motor.move(-6)
         self.log("COMPLETE!"); return True
 
