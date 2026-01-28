@@ -973,7 +973,7 @@ class FinalAutonomous:
         self.abort = False
         self.cans_collected = 0
         self.stack_failures = 0
-        self.single_can_mode = False
+        self.single_can_mode = True  # Force single-can mode for now (skip stacking)
         run_number = 1
         total_deposited = 0
 
