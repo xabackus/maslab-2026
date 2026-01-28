@@ -970,14 +970,17 @@ class TestRunner:
         time.sleep(0.2)
         
         # Phase 6: Drive straight forward at max speed using encoders
-        self.log(f"Driving straight forward {robot_front_distance_inches:.1f}in at max speed...")
+        # Add 4 inches to drive further into the zone (past the edge)
+        EXTRA_DISTANCE_INCHES = 4.0
+        target_drive_distance = robot_front_distance_inches + EXTRA_DISTANCE_INCHES
+        self.log(f"Driving straight forward {target_drive_distance:.1f}in at max speed ({robot_front_distance_inches:.1f}in to center + {EXTRA_DISTANCE_INCHES}in extra)...")
         
         import math
         from config import WHEEL_DIAMETER_INCHES, ENCODER_COUNTS_PER_REV, HEADING_KP, MOVE_MIN_SPEED
         COUNTS_PER_INCH = ENCODER_COUNTS_PER_REV / (math.pi * WHEEL_DIAMETER_INCHES)
-        target_counts = robot_front_distance_inches * COUNTS_PER_INCH
+        target_counts = target_drive_distance * COUNTS_PER_INCH
         
-        self.log(f"Target: {target_counts:.0f} encoder counts ({robot_front_distance_inches:.2f} inches)")
+        self.log(f"Target: {target_counts:.0f} encoder counts ({target_drive_distance:.2f} inches)")
         
         # Ensure motors are stopped
         self.motor.stop()
@@ -1000,7 +1003,7 @@ class TestRunner:
         # Use max speed for straight drive
         MAX_DRIVE_SPEED = MOVE_MAX_SPEED
         
-        self.log(f"Encoder-based straight drive: {robot_front_distance_inches:.2f}in at speed {MAX_DRIVE_SPEED}")
+        self.log(f"Encoder-based straight drive: {target_drive_distance:.2f}in at speed {MAX_DRIVE_SPEED}")
         
         # Start motors BEFORE entering loop (like motor.move() does)
         # This helps overcome voltage sag and ensures motors start moving
@@ -1029,7 +1032,7 @@ class TestRunner:
             # Log progress periodically
             if loop_count % 50 == 0:  # Every 50 loops (~0.5 seconds)
                 progress_inches = avg_counts / COUNTS_PER_INCH
-                self.log(f"Progress: {progress_inches:.2f}in / {robot_front_distance_inches:.2f}in")
+                self.log(f"Progress: {progress_inches:.2f}in / {target_drive_distance:.2f}in")
             
             if avg_counts >= target_counts:
                 self.log(f"Reached target: {avg_counts:.0f} counts")
