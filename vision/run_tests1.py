@@ -982,9 +982,20 @@ class TestRunner:
                         break
             
             if zone is None:
-                self.log("Lost sight of zone, stopping...")
+                # Lost sight of zone - drove too far, back up 0.3 inches using encoders
+                self.log("Lost sight of zone - backing up 0.3 inches...")
                 self.motor.stop()
-                return False
+                time.sleep(0.2)
+                
+                # Back up 0.3 inches using encoder-based movement (no vision)
+                try:
+                    backup_distance = -0.3  # Negative = backward
+                    actual_backup = self.motor.move(backup_distance)
+                    self.log(f"✅ Backed up {abs(actual_backup):.2f} inches")
+                    return True
+                except Exception as e:
+                    self.log(f"Backup error: {e}")
+                    return False
             
             # Check if blue blocks path
             if blue_blocks_path(blues, zone):
