@@ -275,13 +275,17 @@ class TestRunner:
       # Constants
       BLIND_SPOT_DEPTH_CM = 35.0
       BLIND_DRIVE_CM = 19.0
-      BLIND_DRIVE_INCHES = BLIND_DRIVE_CM / 2.54  # 7.48 inches
+      BLIND_DRIVE_INCHES = BLIND_DRIVE_CM / 2.54
 
       STEERING_KP = 0.10
       MAX_STEERING = 8
       DRIVE_SPEED = 20
       MIN_DRIVE_SPEED = 12
-      CENTER_TOLERANCE_PX = 30  # "Centered" if within ±30 pixels
+      CENTER_TOLERANCE_PX = 30
+
+      # Encoder correction during visual servo (smaller than blind drive)
+      VISUAL_HEADING_KP = 0.01  # Gentler than HEADING_KP to not fight steering
+      MAX_ENCODER_CORRECTION = 3  # Limit so visual steering dominates
 
       # Get initial detection
       img, dets, blues = self.frame()
@@ -299,12 +303,13 @@ class TestRunner:
 
       original_can_color = t.class_name if t.is_can else None
 
-      # Initialize motor (no encoder reset needed for visual servo)
+      # Initialize motor AND reset encoders for fresh drift correction
       self.motor._init()
+      self.motor._raven.set_motor_encoder(self.motor._L, 0)
+      self.motor._raven.set_motor_encoder(self.motor._R, 0)
 
-      self.log(f"Visual servo to center can, then blind drive {BLIND_DRIVE_CM:.0f}cm when depth <= {BLIND_SPOT_DEPTH_CM}cm...")
+      self.log(f"Visual servo + drift correction, blind drive at depth <= {BLIND_SPOT_DEPTH_CM}cm...")
 
-      # Phase 1: Visual servoing - goal is to CENTER the can
       while True:
           if self.abort:
               self.motor.stop()
@@ -329,47 +334,49 @@ class TestRunner:
                       break
 
           if can is None:
-              # Lost sight unexpectedly - do blind drive anyway
               self.log(f"Lost can, blind driving {BLIND_DRIVE_INCHES:.2f} inches...")
               self.motor.stop()
               time.sleep(0.1)
               self._do_blind_drive(BLIND_DRIVE_INCHES)
               return True
 
-          # Get raw depth
           depth_m = can.depth_m
           if depth_m <= 0:
               time.sleep(0.05)
               continue
 
           depth_cm = depth_m * 100
-
-          # How centered is the can?
           x_offset = can.center[0] - FRAME_WIDTH // 2
           is_centered = abs(x_offset) < CENTER_TOLERANCE_PX
 
-          # Check if we've hit the blind spot threshold
           if depth_cm <= BLIND_SPOT_DEPTH_CM:
               self.motor.stop()
               if is_centered:
-                  self.log(f"Depth {depth_cm:.1f}cm, can CENTERED (offset {x_offset:+d}px) - blind drive...")
+                  self.log(f"Depth {depth_cm:.1f}cm, CENTERED - blind drive...")
               else:
-                  self.log(f"Depth {depth_cm:.1f}cm, can NOT centered (offset {x_offset:+d}px) - blind drive anyway...")
+                  self.log(f"Depth {depth_cm:.1f}cm, offset {x_offset:+d}px - blind drive anyway...")
               time.sleep(0.1)
               self._do_blind_drive(BLIND_DRIVE_INCHES)
               return True
 
-          # Steering to center the can
+          # Visual steering to aim at can
           steering = -x_offset * STEERING_KP
           steering = max(-MAX_STEERING, min(MAX_STEERING, steering))
 
-          # Speed: slow down as we get close
+          # Encoder correction to cancel mechanical drift
+          left_counts = abs(self.motor._raven.get_motor_encoder(self.motor._L))
+          right_counts = abs(self.motor._raven.get_motor_encoder(self.motor._R))
+          encoder_diff = right_counts - left_counts
+          encoder_correction = encoder_diff * VISUAL_HEADING_KP
+          encoder_correction = max(-MAX_ENCODER_CORRECTION, min(MAX_ENCODER_CORRECTION, encoder_correction))
+
+          # Speed based on distance
           distance_to_blind_spot = depth_cm - BLIND_SPOT_DEPTH_CM
           base_speed = max(MIN_DRIVE_SPEED, min(DRIVE_SPEED, distance_to_blind_spot * 0.5))
 
-          # Motor speeds - visual steering only, no encoder correction
-          left_speed = base_speed - steering
-          right_speed = base_speed + steering
+          # Combine: encoder correction (drive straight) + visual steering (aim at can)
+          left_speed = base_speed + encoder_correction - steering
+          right_speed = base_speed - encoder_correction + steering
 
           left_speed = max(0, min(100, left_speed))
           right_speed = max(0, min(100, right_speed))
@@ -378,7 +385,7 @@ class TestRunner:
           self.motor._raven.set_motor_speed_factor(self.motor._R, right_speed, reverse=False)
 
           centered_str = "CENTERED" if is_centered else f"off {x_offset:+d}px"
-          self.log(f"Depth: {depth_cm:.1f}cm | {centered_str} | L:{left_speed:.0f} R:{right_speed:.0f}")
+          self.log(f"D:{depth_cm:.0f}cm | {centered_str} | enc:{encoder_diff:+.0f} | L:{left_speed:.0f} R:{right_speed:.0f}")
 
           time.sleep(0.05)
         
