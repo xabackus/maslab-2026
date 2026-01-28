@@ -908,15 +908,23 @@ class TestRunner:
         
         # Call t5() approach - it will handle the rest
         approach_success = self.t5()
-        
+
         if not approach_success:
             self.log("Approach failed - stopping sequence")
             return False
-        
-        # After successfully approaching can, navigate to zone (t10)
-        self.log("Approach successful - transitioning to zone navigation...")
+
+        # GRAB the can (claw already open by default)
+        self.log("Grabbing can...")
+        self.motor.stop()
+        time.sleep(0.5)  # Extended delay for voltage stabilization before claw
+        self.claw.close()
+        time.sleep(0.5)
+        self.log(f"Grabbed {self.can_color} can!")
+
+        # After successfully grabbing can, navigate to zone (t10)
+        self.log("Transitioning to zone navigation...")
         zone_success = self.t10()
-        
+
         return zone_success
 
     def t9(self):
@@ -1814,12 +1822,10 @@ class TestRunner:
             cv2.setMouseCallback('Tests', lambda *args: None)
             return False
 
-        # Grab first can (like t7)
+        # Grab first can (claw already open by default)
         self.log("Grabbing first can...")
         self.motor.stop()
         time.sleep(0.5)  # Extended delay for voltage stabilization before claw
-        self.claw.open()
-        time.sleep(0.5)
         self.claw.close()
         time.sleep(0.5)
         cans_collected = 1
