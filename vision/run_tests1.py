@@ -936,15 +936,20 @@ class TestRunner:
         zone_center_x = x + w // 2
         zone_center_y = y + h // 2
         
+        self.log(f"Calculating distance to zone center ({zone_center_x}, {zone_center_y})...")
+        
         # Get depth at zone center
         depth_m = self.cam.get_depth(zone_center_x, zone_center_y)
         if depth_m <= 0:
             # Use detection depth if available
             if hasattr(zone_found, 'depth_m') and zone_found.depth_m > 0:
                 depth_m = zone_found.depth_m
+                self.log(f"Using detection depth: {depth_m*100:.1f}cm")
             else:
-                self.log("No valid depth at zone center")
+                self.log(f"No valid depth at zone center (got {depth_m})")
                 return False
+        else:
+            self.log(f"Depth at zone center: {depth_m*100:.1f}cm")
         
         # Calculate horizontal distance to zone center
         horiz_cm = get_horizontal_distance(depth_m * 100)
@@ -1020,30 +1025,66 @@ class TestRunner:
         self.log(f"Driving straight forward {robot_front_distance_inches:.1f}in at max speed...")
         
         import math
-        from config import WHEEL_DIAMETER_INCHES, ENCODER_COUNTS_PER_REV, HEADING_KP
+        from config import WHEEL_DIAMETER_INCHES, ENCODER_COUNTS_PER_REV, HEADING_KP, MOVE_MIN_SPEED
         COUNTS_PER_INCH = ENCODER_COUNTS_PER_REV / (math.pi * WHEEL_DIAMETER_INCHES)
         target_counts = robot_front_distance_inches * COUNTS_PER_INCH
         
-        # Reset encoders for straight-line drive
+        self.log(f"Target: {target_counts:.0f} encoder counts ({robot_front_distance_inches:.2f} inches)")
+        
+        # Ensure motors are stopped
+        self.motor.stop()
+        time.sleep(0.2)
+        
+        # Initialize motor (ensures Raven is ready)
         self.motor._init()
+        if self.motor._raven is None:
+            self.log("ERROR: Motor initialization failed - Raven is None")
+            return False
+        
+        # Reset encoders for straight-line drive
         self.motor._raven.set_motor_encoder(self.motor._L, 0)
         self.motor._raven.set_motor_encoder(self.motor._R, 0)
+        
+        # Wait for Raven board to stabilize (critical after servo operations)
+        self.log("Waiting for Raven board to stabilize...")
+        time.sleep(0.3)
         
         # Use max speed for straight drive
         MAX_DRIVE_SPEED = MOVE_MAX_SPEED
         
         self.log(f"Encoder-based straight drive: {robot_front_distance_inches:.2f}in at speed {MAX_DRIVE_SPEED}")
         
+        # Start motors BEFORE entering loop (like motor.move() does)
+        # This helps overcome voltage sag and ensures motors start moving
+        initial_speed = MOVE_MIN_SPEED + 5  # Start with slightly higher speed
+        self.log(f"Starting motors with initial speed: {initial_speed}")
+        self.motor._raven.set_motor_speed_factor(self.motor._L, initial_speed, reverse=True)
+        self.motor._raven.set_motor_speed_factor(self.motor._R, initial_speed, reverse=False)
+        
+        # Give motors time to start moving (especially important after voltage sag)
+        self.log("Waiting for motors to start moving...")
+        time.sleep(0.4)
+        
+        # Now enter encoder-based control loop
+        loop_count = 0
         while True:
             if self.abort:
                 self.motor.stop()
                 return False
             
+            loop_count += 1
+            
             left_counts = abs(self.motor._raven.get_motor_encoder(self.motor._L))
             right_counts = abs(self.motor._raven.get_motor_encoder(self.motor._R))
             avg_counts = (left_counts + right_counts) / 2
             
+            # Log progress periodically
+            if loop_count % 50 == 0:  # Every 50 loops (~0.5 seconds)
+                progress_inches = avg_counts / COUNTS_PER_INCH
+                self.log(f"Progress: {progress_inches:.2f}in / {robot_front_distance_inches:.2f}in")
+            
             if avg_counts >= target_counts:
+                self.log(f"Reached target: {avg_counts:.0f} counts")
                 break
             
             # Encoder correction to drive STRAIGHT (like _do_blind_drive)
@@ -1051,8 +1092,15 @@ class TestRunner:
             encoder_correction = encoder_diff * HEADING_KP
             encoder_correction = max(-5, min(5, encoder_correction))
             
-            left_speed = MAX_DRIVE_SPEED + encoder_correction
-            right_speed = MAX_DRIVE_SPEED - encoder_correction
+            # Gradually ramp up to max speed
+            if loop_count < 20:  # First 20 loops (~0.2 seconds)
+                # Ramp from initial_speed to MAX_DRIVE_SPEED
+                current_speed = initial_speed + (MAX_DRIVE_SPEED - initial_speed) * (loop_count / 20.0)
+            else:
+                current_speed = MAX_DRIVE_SPEED
+            
+            left_speed = current_speed + encoder_correction
+            right_speed = current_speed - encoder_correction
             
             left_speed = max(0, min(100, left_speed))
             right_speed = max(0, min(100, right_speed))
