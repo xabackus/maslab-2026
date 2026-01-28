@@ -22,7 +22,7 @@ HEADING_KP = 0.02
 
 # Claw configuration
 CLAW_OPEN_POSITION = -27
-CLAW_CLOSE_POSITION = 90
+CLAW_CLOSE_POSITION = 100
 CLAW_REACH_INCHES = 8
 
 # Lift motor configuration (CH5 stepper for multi-can)
