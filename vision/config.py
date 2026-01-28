@@ -88,7 +88,7 @@ HSV_BLUE = {
 }
 BLUE_MIN_AREA = _log.get('BLUE_MIN_AREA', 300)
 BLUE_MIN_ELONGATION = _log.get('BLUE_MIN_ELONGATION', 3.0)
-BLUE_SAFETY_DISTANCE_M = _log.get('BLUE_SAFETY_DISTANCE_M', 0.3)
+BLUE_SAFETY_DISTANCE_M = _log.get('BLUE_SAFETY_DISTANCE_M', 0.2)
 BLUE_CROSSING_MARGIN_INCHES = _log.get('BLUE_CROSSING_MARGIN_INCHES', 12.0)
 
 # =============================================================================
