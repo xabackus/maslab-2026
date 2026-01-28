@@ -500,19 +500,22 @@ class TestRunner:
             horiz_in = horiz_cm / 2.54
             robot_front_distance_inches = horiz_in - offset_inches
             
-            # Check if we're close enough (target: 0 inches from blue line edge)
-            error = robot_front_distance_inches - TARGET_DISTANCE_INCHES
-            abs_error = abs(error)
-            
-            if abs_error <= DISTANCE_TOLERANCE_INCHES:  # Within 0.5 inches of target
+            # Check if we've reached or crossed the blue line edge
+            # Stop when robot front is at or past blue line (distance <= 0)
+            if robot_front_distance_inches <= 0:
                 self.motor.stop()
-                self.log(f"✅ Reached blue line edge! Distance: {robot_front_distance_inches:.1f}in (target: {TARGET_DISTANCE_INCHES}in)")
+                self.log(f"✅ Reached blue line edge! Robot front at {robot_front_distance_inches:.1f}in (crossed blue line)")
                 break
             
-            if error <= 0:  # Past target (crossed blue line)
+            # Also stop if very close (within 0.2 inches) to avoid overshoot
+            if robot_front_distance_inches <= 0.2:
                 self.motor.stop()
                 self.log(f"✅ Crossed blue line! Distance: {robot_front_distance_inches:.1f}in (target: {TARGET_DISTANCE_INCHES}in)")
                 break
+            
+            # Calculate error for speed control
+            error = robot_front_distance_inches - TARGET_DISTANCE_INCHES
+            abs_error = abs(error)
             
             # How centered is the blue line?
             x_offset = closest_blue.center[0] - FRAME_WIDTH // 2
