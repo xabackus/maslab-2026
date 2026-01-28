@@ -2079,58 +2079,95 @@ class TestRunner:
                             self.log(f"Turn error: {e}")
                         time.sleep(0.3)
             else:
-                # SUBSEQUENT RUNS: Drive forward slower, then turn slowly to scan
-                self.log(f"Run #{run_number}: Drive forward 20in, then slow turn to scan...")
+                # SUBSEQUENT RUNS: Scan environment first (center, left, right), then drive forward if needed
+                self.log(f"Run #{run_number}: Scanning environment (center, left, right)...")
 
-                # Drive forward at slower speed first
-                self.motor.stop()
-                time.sleep(0.2)
-                try:
-                    self.motor.move(20)  # Drive forward 20 inches
-                except Exception as e:
-                    self.log(f"Forward drive error: {e}")
-                time.sleep(0.2)
-
-                # Now turn slowly and scan for cans
-                for search_attempt in range(MAX_SEARCH_RETRIES + 1):
-                    if self.abort:
-                        break
-
-                    # Scan current FOV first (no movement)
-                    self.log(f"Scanning FOV (attempt {search_attempt + 1})...")
-                    for _ in range(10):  # Check 10 frames
+                # Helper function to scan current FOV
+                def scan_fov(direction_name):
+                    self.log(f"Scanning {direction_name}...")
+                    for _ in range(15):  # Check 15 frames
                         img, dets, blues = self.frame()
                         t = get_best_can(dets)
                         if t and t.confidence >= MIN_CONFIDENCE:
-                            can_found = t
                             self.can_color = t.class_name.replace('_can', '')
-                            self.log(f"🔒 Found {t.class_name}!")
+                            self.log(f"🔒 Found {t.class_name} ({direction_name})!")
+                            return t
+                        time.sleep(0.03)
+                    return None
+
+                # STEP 1: Scan CENTER (current FOV)
+                can_found = scan_fov("CENTER")
+
+                # STEP 2: Turn LEFT and scan
+                if not can_found and not self.abort:
+                    self.log("Turning 45° LEFT to scan...")
+                    self.motor.stop()
+                    time.sleep(0.2)
+                    try:
+                        self.motor.turn(-45)  # Turn left
+                    except Exception as e:
+                        self.log(f"Turn error: {e}")
+                    time.sleep(0.2)
+                    can_found = scan_fov("LEFT")
+
+                # STEP 3: Turn RIGHT and scan (turn 90° to get to right side)
+                if not can_found and not self.abort:
+                    self.log("Turning 90° RIGHT to scan...")
+                    self.motor.stop()
+                    time.sleep(0.2)
+                    try:
+                        self.motor.turn(90)  # Turn right (from left position to right)
+                    except Exception as e:
+                        self.log(f"Turn error: {e}")
+                    time.sleep(0.2)
+                    can_found = scan_fov("RIGHT")
+
+                # STEP 4: Return to CENTER if nothing found
+                if not can_found and not self.abort:
+                    self.log("Turning 45° LEFT to return to center...")
+                    self.motor.stop()
+                    time.sleep(0.2)
+                    try:
+                        self.motor.turn(-45)  # Turn back to center
+                    except Exception as e:
+                        self.log(f"Turn error: {e}")
+                    time.sleep(0.2)
+
+                # STEP 5: If still no can found, drive forward and search
+                if not can_found and not self.abort:
+                    self.log("No can in immediate area, driving forward 15in and searching...")
+                    self.motor.stop()
+                    time.sleep(0.2)
+                    try:
+                        self.motor.move(15)  # Drive forward 15 inches
+                    except Exception as e:
+                        self.log(f"Forward drive error: {e}")
+                    time.sleep(0.2)
+
+                    # Search while moving (slower, shorter distance)
+                    for search_attempt in range(MAX_SEARCH_RETRIES + 1):
+                        if self.abort:
                             break
-                        time.sleep(0.05)
 
-                    if can_found:
-                        break
+                        can, dist = self._search_for_can_continuous(
+                            target_color=None,
+                            max_distance_inches=40,  # Shorter search distance
+                            fast_start_inches=0  # No fast start
+                        )
 
-                    # No can in FOV - try searching while moving slower
-                    can, dist = self._search_for_can_continuous(
-                        target_color=None,
-                        max_distance_inches=40,  # Shorter search distance
-                        fast_start_inches=0  # No fast start
-                    )
+                        if can:
+                            can_found = can
+                            break
 
-                    if can:
-                        can_found = can
-                        break
-
-                    if search_attempt < MAX_SEARCH_RETRIES:
-                        self.log(f"No can found, turning 60° slowly (attempt {search_attempt + 1}/{MAX_SEARCH_RETRIES})...")
-                        self.motor.stop()
-                        time.sleep(0.2)
-                        try:
-                            self.motor.turn(60)  # Smaller turn angle
-                        except Exception as e:
-                            self.log(f"Turn error: {e}")
-                        time.sleep(0.3)
+                        if search_attempt < MAX_SEARCH_RETRIES:
+                            self.log(f"No can found, turning 60° (attempt {search_attempt + 1}/{MAX_SEARCH_RETRIES})...")
+                            self.motor.stop()
+                            time.sleep(0.2)
+                            try:
+                                self.motor.turn(60)
+                            except Exception as e:
+                                self.log(f"Turn error: {e}")
+                            time.sleep(0.3)
 
             if can_found is None:
                 self.log(f"No more cans found after {MAX_SEARCH_RETRIES} search attempts")
