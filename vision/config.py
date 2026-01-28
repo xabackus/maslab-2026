@@ -100,6 +100,10 @@ LIFT_UP_DURATION = _log.get('LIFT_UP_DURATION', 1.5)
 LIFT_DOWN_DURATION = _log.get('LIFT_DOWN_DURATION', 1.5)
 CAN_HEIGHT_INCHES = _log.get('CAN_HEIGHT_INCHES', 4.5)
 
+# Multi-can search strategy
+FAST_START_INCHES = _log.get('FAST_START_INCHES', 20)
+MAX_CANS_TO_COLLECT = _log.get('MAX_CANS_TO_COLLECT', 3)
+
 # Detection thresholds 
 MIN_CONFIDENCE = _log.get('MIN_CONFIDENCE', 0.50)
 BBOX_MARGIN = _log.get('BBOX_MARGIN', 10)
