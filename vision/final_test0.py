@@ -590,6 +590,10 @@ class FinalAutonomous:
         STEERING_KP = 0.10
         MAX_STEERING = 8
         MAX_LOST_FRAMES = 5
+        
+        # Encoder correction constants (gentler than blind drive to let visual steering dominate)
+        VISUAL_HEADING_KP = 0.01
+        MAX_ENCODER_CORRECTION = 3
 
         # Step 1: Align to can
         self.log("APPROACH STEP 1: Aligning to can...", level="APPROACH")
@@ -709,12 +713,26 @@ class FinalAutonomous:
                 speed = FAST_APPROACH_SPEED
                 mode = "FAST"
 
-            # Visual steering
+            # Visual steering to aim at can
             steering = -x_offset * STEERING_KP
             steering = max(-MAX_STEERING, min(MAX_STEERING, steering))
 
-            left_speed = max(0, min(100, speed - steering))
-            right_speed = max(0, min(100, speed + steering))
+            # Encoder correction to cancel mechanical drift
+            # (encoders were reset at APPROACH_START, so this is relative to approach begin)
+            left_counts = abs(self.motor._raven.get_motor_encoder(self.motor._L))
+            right_counts = abs(self.motor._raven.get_motor_encoder(self.motor._R))
+            encoder_diff = right_counts - left_counts
+            encoder_correction = encoder_diff * VISUAL_HEADING_KP
+            encoder_correction = max(-MAX_ENCODER_CORRECTION, min(MAX_ENCODER_CORRECTION, encoder_correction))
+
+            # Combine: encoder correction (drive straight) + visual steering (aim at can)
+            # - encoder_correction: if right > left, robot drifted left, correct right
+            # - steering: visual aim adjustment
+            left_speed = speed + encoder_correction - steering
+            right_speed = speed - encoder_correction + steering
+
+            left_speed = max(0, min(100, left_speed))
+            right_speed = max(0, min(100, right_speed))
 
             self.motor._raven.set_motor_speed_factor(self.motor._L, left_speed, reverse=True)
             self.motor._raven.set_motor_speed_factor(self.motor._R, right_speed, reverse=False)
@@ -723,7 +741,7 @@ class FinalAutonomous:
             if loop_count % 10 == 0:
                 centered = "CENTERED" if abs(x_offset) < 30 else f"off {x_offset:+d}px"
                 self.log(f"APPROACH [{mode}]: {depth_cm:.0f}cm ({depth_in:.1f}in) | {centered} | "
-                         f"L:{left_speed:.0f} R:{right_speed:.0f}", level="APPROACH")
+                         f"enc:{encoder_diff:+.0f} | L:{left_speed:.0f} R:{right_speed:.0f}", level="APPROACH")
 
             time.sleep(0.03)
 
