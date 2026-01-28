@@ -433,20 +433,133 @@ class TestRunner:
       self.log(f"Blind drive complete: {actual_inches:.2f}in | drift: {encoder_diff:.0f} counts")
 
     def t6(self):
-        print("\n=== [6] Blue Avoidance ===")
-        _, _, blues = self.frame()
-        safe, dist = self.blue_safe(blues)
-        if safe: self.log(f"Safe, blue at {dist*100:.0f}cm")
-        else:
-            self.log(f"Blue at {dist*100:.0f}cm! Avoiding")
-            # Ensure motors are stopped and power supply has recovered
-            self.motor.stop()
-            time.sleep(0.2)
-            self.motor.move(-6)
-            time.sleep(0.2)  # Recovery delay before turn
-            self.motor.stop()
-            time.sleep(0.1)
-            self.motor.turn(90)
+        """Drive forward to blue line edge - stops at 12 inches from blue line (does not cross)."""
+        print("\n=== [6] Blue Line Edge Test ===")
+        self.abort = False
+        
+        from utils import get_horizontal_distance
+        
+        # Get initial frame and detect blue line
+        img, _, blues = self.frame()
+        if img is None:
+            self.log("No frame"); return False
+        
+        if not blues:
+            self.log("No blue line detected"); return False
+        
+        # Find the closest blue pixel (last blue pixel from robot's perspective)
+        # This is the blue pixel with smallest depth (closest to robot)
+        closest_blue = None
+        closest_depth_m = float('inf')
+        
+        for blue in blues:
+            if blue.depth_m > 0 and blue.depth_m < closest_depth_m:
+                closest_depth_m = blue.depth_m
+                closest_blue = blue
+        
+        if closest_blue is None or closest_depth_m == float('inf'):
+            self.log("No valid blue depth detected"); return False
+        
+        # Calculate horizontal distance to closest blue pixel
+        depth_cm = closest_depth_m * 100
+        horiz_cm = get_horizontal_distance(depth_cm)
+        horiz_in = horiz_cm / 2.54
+        
+        # Account for camera-to-front offset
+        offset_inches = CAMERA_TO_FRONT_OFFSET_INCHES
+        blue_distance_from_robot_front = horiz_in - offset_inches
+        
+        # Target: stop when robot front is 12 inches from blue line
+        SAFETY_MARGIN_INCHES = 12.0
+        target_blue_distance = SAFETY_MARGIN_INCHES  # Stop when blue is 12 inches away
+        
+        self.log(f"Closest blue at {blue_distance_from_robot_front:.1f}in from robot front")
+        self.log(f"Target: stop when blue is {target_blue_distance:.1f}in away")
+        
+        # Initialize motors and reset encoders
+        self.motor._init()
+        self.motor._raven.set_motor_encoder(self.motor._L, 0)
+        self.motor._raven.set_motor_encoder(self.motor._R, 0)
+        
+        import math
+        from config import WHEEL_DIAMETER_INCHES, ENCODER_COUNTS_PER_REV
+        COUNTS_PER_INCH = ENCODER_COUNTS_PER_REV / (math.pi * WHEEL_DIAMETER_INCHES)
+        
+        DRIVE_SPEED = 20
+        MIN_DRIVE_SPEED = 12
+        
+        # Continuous drive loop - monitor blue line and distance
+        loop_count = 0
+        while True:
+            if self.abort:
+                self.motor.stop()
+                return False
+            
+            loop_count += 1
+            
+            # Get current frame and blue detections
+            img, _, blues = self.frame()
+            if img is None:
+                self.log("Lost camera feed, stopping...")
+                self.motor.stop()
+                return False
+            
+            # Check encoder distance traveled
+            left_counts = abs(self.motor._raven.get_motor_encoder(self.motor._L))
+            right_counts = abs(self.motor._raven.get_motor_encoder(self.motor._R))
+            avg_counts = (left_counts + right_counts) / 2
+            distance_traveled = avg_counts / COUNTS_PER_INCH
+            
+            # Find current closest blue pixel
+            current_closest_depth_m = float('inf')
+            
+            if blues:
+                for blue in blues:
+                    if blue.depth_m > 0 and blue.depth_m < current_closest_depth_m:
+                        current_closest_depth_m = blue.depth_m
+            
+            # Calculate current distance to blue line
+            if current_closest_depth_m < float('inf'):
+                current_depth_cm = current_closest_depth_m * 100
+                current_horiz_cm = get_horizontal_distance(current_depth_cm)
+                current_horiz_in = current_horiz_cm / 2.54
+                current_blue_distance = current_horiz_in - offset_inches
+            else:
+                # Blue line disappeared (we may have crossed it or it's out of view)
+                # Stop immediately to be safe
+                self.motor.stop()
+                self.log(f"Blue line disappeared at {distance_traveled:.1f}in traveled - stopping for safety")
+                return False
+            
+            # Check stopping conditions:
+            # 1. Robot front is at or past blue line (safety - should never happen)
+            if current_blue_distance <= 0:
+                self.motor.stop()
+                self.log(f"⚠️ STOPPED: Robot front reached blue line at {distance_traveled:.1f}in traveled")
+                return True
+            
+            # 2. Robot front is within 12 inches of blue line (target condition)
+            if current_blue_distance <= target_blue_distance:
+                self.motor.stop()
+                self.log(f"✅ Reached edge: blue at {current_blue_distance:.1f}in (traveled {distance_traveled:.1f}in)")
+                return True
+            
+            # Calculate speed - slow down as approaching blue line
+            remaining_to_blue = current_blue_distance - target_blue_distance
+            if remaining_to_blue < 2.0:
+                # Very close to blue line - use slower speed
+                base_speed = max(8, min(MIN_DRIVE_SPEED, remaining_to_blue * 2))
+            else:
+                base_speed = max(MIN_DRIVE_SPEED, min(DRIVE_SPEED, remaining_to_blue * 1.5))
+            
+            # Drive forward (straight line, encoder correction only)
+            _, _, _ = self.motor.drive_forward_continuous(base_speed, 0)
+            
+            # Log status periodically
+            if loop_count % 20 == 0:  # Every 20 frames (~1 second at 20ms loop)
+                self.log(f"Traveled: {distance_traveled:.1f}in | Blue at: {current_blue_distance:.1f}in | Remaining to stop: {remaining_to_blue:.1f}in")
+            
+            time.sleep(0.05)  # 20ms loop timing
 
     def t7(self):
       """Grab - assumes can is already positioned at claw (after t5)."""
