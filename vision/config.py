@@ -115,11 +115,10 @@ CLAW_CLOSE_POSITION = _log.get('CLAW_CLOSE_POSITION', 80)
 CLAW_REACH_INCHES = _log.get('CLAW_REACH_INCHES', 8)
 
 # =============================================================================
-# LIFT MOTOR CONFIGURATION (CH5 stepper for multi-can stacking)
+# LIFT STEPPER CONFIGURATION (CH5 powers Adafruit HAT, stepper2 = M3/M4)
 # =============================================================================
-LIFT_SPEED = _log.get('LIFT_SPEED', 50)
-LIFT_UP_DURATION = _log.get('LIFT_UP_DURATION', 1.5)
-LIFT_DOWN_DURATION = _log.get('LIFT_DOWN_DURATION', 1.5)
+LIFT_STEPS = _log.get('LIFT_STEPS', 500)           # Number of stepper steps for full lift
+LIFT_STEP_DELAY = _log.get('LIFT_STEP_DELAY', 0.02) # Delay between steps (smaller = faster)
 CAN_HEIGHT_INCHES = _log.get('CAN_HEIGHT_INCHES', 4.5)
 
 # =============================================================================
