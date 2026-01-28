@@ -58,10 +58,12 @@ class Motor:
 
         self._init()
 
-        # Turn ON 12V power to Adafruit HAT via CH5
+        # Turn ON 12V power to Adafruit HAT via CH5 (matches working code exactly)
         print("[LIFT] Powering Adafruit HAT via CH5...")
+        self._raven.set_motor_mode(self._lift_power, Raven.MotorMode.DIRECT)
+        self._raven.set_motor_torque_factor(self._lift_power, 100)
         self._raven.set_motor_speed_factor(self._lift_power, 100, reverse=False)
-        time.sleep(0.5)  # Let HAT power up
+        # No delay - working code doesn't have one
 
         # Initialize Adafruit MotorKit
         print("[LIFT] Initializing Adafruit MotorKit...")
@@ -84,7 +86,7 @@ class Motor:
             print(f"[LIFT] Lifting up ({LIFT_STEPS} steps, delay {LIFT_STEP_DELAY}s)...")
 
             for i in range(LIFT_STEPS):
-                self._stepper_kit.stepper2.onestep(direction=stepper.FORWARD, style=stepper.DOUBLE)
+                self._stepper_kit.stepper2.onestep()  # Default: FORWARD, SINGLE style
                 time.sleep(LIFT_STEP_DELAY)
 
             self._lift_up = True
@@ -118,11 +120,11 @@ class Motor:
             return False
 
     def lift_stop(self):
-        """Release stepper and cut power to HAT."""
-        if self._stepper_kit:
-            self._stepper_kit.stepper2.release()
+        """Release stepper and cut power to HAT (matches working code cleanup)."""
         if self._raven:
             self._raven.set_motor_speed_factor(self._lift_power, 0)
+            self._raven.set_motor_mode(self._lift_power, Raven.MotorMode.DISABLE)
+        print("[LIFT] Power cut to HAT")
 
     def _stop(self):
         self._raven.set_motor_speed_factor(self._L, 0)
