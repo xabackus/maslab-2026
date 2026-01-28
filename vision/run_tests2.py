@@ -775,20 +775,11 @@ class TestRunner:
             # Get frame and process detections (while moving!)
             img, dets, blues = self.frame()
             
-            # Check encoder distance BEFORE driving (to prevent overshoot)
+            # Check encoder distance (for logging and max distance check AFTER can detection)
             left_counts = abs(self.motor._raven.get_motor_encoder(self.motor._L))
             right_counts = abs(self.motor._raven.get_motor_encoder(self.motor._R))
             avg_counts = (left_counts + right_counts) / 2
             distance_moved = avg_counts / COUNTS_PER_INCH
-            
-            # Check if we've searched far enough (with 2 inch buffer to account for overshoot)
-            SAFETY_BUFFER_INCHES = 2.0
-            safety_buffer_counts = SAFETY_BUFFER_INCHES * COUNTS_PER_INCH
-            if avg_counts >= (max_search_counts - safety_buffer_counts):
-                self.motor.stop()
-                self.log(f"Max search distance reached ({distance_moved:.1f}in) - no can found")
-                cv2.setMouseCallback('Tests', lambda *args: None)  # Clear callback
-                return False
             
             # Check for blue boundaries (safety check)
             if blues:
@@ -853,17 +844,18 @@ class TestRunner:
             else:
                 consecutive_detections = 0  # Reset if no detections
             
-            # Double-check encoder distance before driving (prevent overshoot)
-            left_counts_check = abs(self.motor._raven.get_motor_encoder(self.motor._L))
-            right_counts_check = abs(self.motor._raven.get_motor_encoder(self.motor._R))
-            avg_counts_check = (left_counts_check + right_counts_check) / 2
+            # Check max distance AFTER can detection (only stop if no can locked on)
+            # This allows robot to lock onto can even if close to max distance
+            SAFETY_BUFFER_INCHES = 2.0
+            safety_buffer_counts = SAFETY_BUFFER_INCHES * COUNTS_PER_INCH
             
-            if avg_counts_check >= (max_search_counts - safety_buffer_counts):
-                self.motor.stop()
-                distance_check = avg_counts_check / COUNTS_PER_INCH
-                self.log(f"Max search distance reached ({distance_check:.1f}in) - no can found")
-                cv2.setMouseCallback('Tests', lambda *args: None)  # Clear callback
-                return False
+            # Only check max distance if we haven't locked onto a can yet
+            if can_found is None:
+                if avg_counts >= (max_search_counts - safety_buffer_counts):
+                    self.motor.stop()
+                    self.log(f"Max search distance reached ({distance_moved:.1f}in) - no can found")
+                    cv2.setMouseCallback('Tests', lambda *args: None)  # Clear callback
+                    return False
             
             # Continue moving forward while searching
             _, _, _ = self.motor.drive_forward_continuous(search_speed, 0)  # Straight line, encoder correction only
