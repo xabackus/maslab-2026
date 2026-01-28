@@ -448,12 +448,22 @@ class FinalAutonomous:
         """Scan current FOV for cans. Returns can if found, None otherwise."""
         self.log(f"Scanning {direction_name}...")
 
-        for _ in range(15):  # Check multiple frames
+        for frame_num in range(15):  # Check multiple frames
             if self.abort:
                 return None
 
             img, dets, blues = self.frame()
-            can = get_best_can(dets)
+
+            # Check for cans with and without depth
+            all_cans = [d for d in dets if d.is_can]
+            cans_with_depth = [d for d in all_cans if d.depth_m > 0]
+
+            # If cans detected but no depth, use highest confidence can
+            if all_cans and not cans_with_depth:
+                can = max(all_cans, key=lambda d: d.confidence)
+                self.log(f"  {direction_name}: Can detected but depth=0 (conf={can.confidence:.2f})")
+            else:
+                can = get_best_can(dets)
 
             if can and can.confidence >= MIN_CONFIDENCE:
                 # Check if blue blocks path
@@ -471,6 +481,60 @@ class FinalAutonomous:
                     return can
 
             time.sleep(0.03)
+
+        return None
+
+    def _quick_scan(self):
+        """
+        Quick scan: 30° left, then 60° right (to 30° right of center), then back to center.
+        Faster than full _scan_environment() - use when robot is in roughly right area.
+        Returns can if found, None otherwise.
+        """
+        # Scan current FOV first
+        can = self._scan_fov("CENTER")
+        if can:
+            return can
+
+        # Turn 30° LEFT and scan
+        if not self.abort:
+            self.log("Quick scan: 30 LEFT...")
+            self.motor.stop()
+            time.sleep(0.15)
+            try:
+                self.motor.turn(-30)
+            except Exception as e:
+                self.log(f"Turn error: {e}")
+            time.sleep(0.15)
+
+            can = self._scan_fov("LEFT")
+            if can:
+                return can
+
+        # Turn 60° RIGHT (to 30° right of center) and scan
+        if not self.abort:
+            self.log("Quick scan: 60 RIGHT...")
+            self.motor.stop()
+            time.sleep(0.15)
+            try:
+                self.motor.turn(60)
+            except Exception as e:
+                self.log(f"Turn error: {e}")
+            time.sleep(0.15)
+
+            can = self._scan_fov("RIGHT")
+            if can:
+                return can
+
+        # Return to CENTER
+        if not self.abort:
+            self.log("Quick scan: returning to center...")
+            self.motor.stop()
+            time.sleep(0.15)
+            try:
+                self.motor.turn(-30)
+            except Exception as e:
+                self.log(f"Turn error: {e}")
+            time.sleep(0.15)
 
         return None
 
@@ -563,11 +627,8 @@ class FinalAutonomous:
                 self.motor.drive_forward_continuous(MOVE_MAX_SPEED, 0)
                 time.sleep(0.01)
 
-            # Stop briefly to ensure clean encoder reset
-            self.motor.stop()
-            self.log("Fast burst complete")
-            time.sleep(0.1)
-            self.motor._init()
+            self.log("Fast burst complete, now scanning...")
+            # Reset encoders for scanning phase (like run_tests.py)
             self.motor._raven.set_motor_encoder(self.motor._L, 0)
             self.motor._raven.set_motor_encoder(self.motor._R, 0)
             max_counts = (max_distance - fast_start) * COUNTS_PER_INCH
@@ -660,7 +721,18 @@ class FinalAutonomous:
             # Look for cans
             if img is not None and dets:
                 can = None
-                if target_color:
+
+                # First, check if ANY cans are detected (for debugging)
+                all_cans = [d for d in dets if d.is_can]
+                cans_with_depth = [d for d in all_cans if d.depth_m > 0]
+
+                # Log detection status periodically
+                if all_cans and not cans_with_depth:
+                    # Cans detected but no valid depth - this is the bug!
+                    self.log(f"WARNING: {len(all_cans)} can(s) detected but depth=0! Using fallback...")
+                    # Use the can with highest confidence even without depth
+                    can = max(all_cans, key=lambda d: d.confidence)
+                elif target_color:
                     target_name = f"{target_color}_can"
                     for d in dets:
                         if d.is_can and d.class_name == target_name and d.depth_m > 0:
@@ -670,14 +742,16 @@ class FinalAutonomous:
                     can = get_best_can(dets)
 
                 if can and can.confidence >= MIN_CONFIDENCE:
-                    # Check blue blocking
+                    # Check blue blocking (only if we have valid depth)
                     blue_blocks = False
-                    margin_m = BLUE_CROSSING_MARGIN_INCHES / 39.37
-                    if blues and can.depth_m > 0:
-                        for b in blues:
-                            if 0 < b.depth_m < (can.depth_m + margin_m):
-                                blue_blocks = True
-                                break
+                    if can.depth_m > 0:
+                        margin_m = BLUE_CROSSING_MARGIN_INCHES / 39.37
+                        if blues:
+                            for b in blues:
+                                if 0 < b.depth_m < (can.depth_m + margin_m):
+                                    blue_blocks = True
+                                    break
+                    # If no depth, can't check blue blocking - assume safe
 
                     if not blue_blocks:
                         consecutive_detections += 1
@@ -686,7 +760,8 @@ class FinalAutonomous:
                             if not self.can_color:
                                 self.can_color = can.class_name.replace('_can', '')
                             self.motor.stop()
-                            self.log(f"LOCKED ON: {can.class_name} at {distance_moved:.1f}in!")
+                            depth_info = f"{can.depth_m*100:.0f}cm" if can.depth_m > 0 else "no depth"
+                            self.log(f"LOCKED ON: {can.class_name} at {distance_moved:.1f}in ({depth_info})!")
                             return can, distance_moved
                     else:
                         consecutive_detections = 0
@@ -960,8 +1035,14 @@ class FinalAutonomous:
                     if can_found:
                         break
 
+                    # Try quick scan (30° left/right) before big 90° turn
+                    self.log("No can in FOV - trying quick scan...")
+                    can_found = self._quick_scan()
+                    if can_found:
+                        break
+
                     if search_attempt < MAX_SEARCH_RETRIES:
-                        self.log(f"No can found, turning 90 (attempt {search_attempt + 1}/{MAX_SEARCH_RETRIES})...")
+                        self.log(f"Quick scan failed, turning 90 (attempt {search_attempt + 1}/{MAX_SEARCH_RETRIES})...")
                         self.motor.stop()
                         time.sleep(0.2)
                         try:
