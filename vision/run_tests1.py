@@ -1048,6 +1048,16 @@ class TestRunner:
                 self.motor.stop()
                 return False
             
+            # Continuous blue boundary safety check (like t8) - don't go past blue
+            if blues:
+                safe, nearest_blue_dist = self.blue_safe(blues)
+                if not safe:
+                    # Blue boundary too close - stop immediately
+                    self.motor.stop()
+                    nearest_blue_cm = nearest_blue_dist * 100
+                    self.log(f"⚠️ BLUE BOUNDARY too close at {nearest_blue_cm:.0f}cm! Stopping navigation...")
+                    return False
+            
             # Calculate distance to zone center (continuously updated each frame)
             x, y, w, h = zone.bbox
             zone_center_x = x + w // 2
