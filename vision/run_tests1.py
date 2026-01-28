@@ -840,7 +840,7 @@ class TestRunner:
             right_speed = MAX_DRIVE_SPEED - encoder_correction
             
             left_speed = max(0, min(100, left_speed))
-            right_speed = max(0, m ain(100, right_speed))
+            right_speed = max(0, min(100, right_speed))
             
             self.motor._raven.set_motor_speed_factor(self.motor._L, left_speed, reverse=True)
             self.motor._raven.set_motor_speed_factor(self.motor._R, right_speed, reverse=False)
