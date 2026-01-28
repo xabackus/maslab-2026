@@ -69,7 +69,7 @@ class TestRunner:
                 self.clicked_depth_info = (depth_m, horiz_in, horiz_cm, lidar_horiz_cm)
                 
                 print(f"\n  [CLICK] Pixel ({x}, {y}):")
-                print(f"    Depth Camera: {depth_m*100:.1f}cm ({depth_m:.3f}m)")
+                print(f"    Raw Depth (diagonal): {depth_m*100:.1f}cm ({depth_m:.3f}m)")
                 print(f"    Horizontal Distance: {horiz_in:.1f}in ({horiz_cm:.1f}cm)")
                 if lidar_horiz_cm is not None:
                     lidar_horiz_in = lidar_horiz_cm / 2.54
@@ -104,11 +104,11 @@ class TestRunner:
                 
                 # Build text lines
                 lines = []
-                lines.append(f"Depth Camera: {depth_cm:.1f}cm ({depth_m:.3f}m)")
-                lines.append(f"Horizontal: {horiz_in:.1f}in ({horiz_cm:.1f}cm)")
+                lines.append(f"Raw Depth (diagonal): {depth_cm:.1f}cm ({depth_m:.3f}m)")
+                lines.append(f"Horizontal Distance: {horiz_in:.1f}in ({horiz_cm:.1f}cm)")
                 if lidar_horiz_cm is not None:
                     lidar_horiz_in = lidar_horiz_cm / 2.54
-                    lines.append(f"LIDAR: {lidar_horiz_in:.1f}in ({lidar_horiz_cm:.1f}cm)")
+                    lines.append(f"LIDAR Horizontal: {lidar_horiz_in:.1f}in ({lidar_horiz_cm:.1f}cm)")
                 
                 # Calculate text sizes
                 text_sizes = [cv2.getTextSize(line, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)[0] for line in lines]
