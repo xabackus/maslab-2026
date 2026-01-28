@@ -1764,12 +1764,13 @@ class TestRunner:
             self._show_can_found(img, dets, can)
         time.sleep(0.5)
 
-        # Approach first can (like t5)
-        self.log("Approaching first can...")
+        # Approach first can - USE t5() DIRECTLY (exactly like t8 does)
+        self.log("Approaching first can (using t5)...")
+        self.motor._init()
         self.motor._raven.set_motor_encoder(self.motor._L, 0)
         self.motor._raven.set_motor_encoder(self.motor._R, 0)
 
-        if not self._approach_and_center_can(self.can_color):
+        if not self.t5():  # Use actual t5, not simplified helper
             self.log("Failed to approach first can")
             cv2.setMouseCallback('Tests', lambda *args: None)
             return False
@@ -1801,6 +1802,25 @@ class TestRunner:
         while cans_collected < max_cans:
             self.log(f"═══ PHASE {cans_collected + 1}: Searching for can #{cans_collected + 1} ({self.can_color}) ═══")
 
+            # BACK UP first (so we can see cans that might be nearby/behind)
+            self.log("Backing up 18in before searching...")
+            self.motor.stop()
+            time.sleep(0.2)
+            try:
+                self.motor.move(-18)
+            except Exception as e:
+                self.log(f"Backup error: {e}")
+            time.sleep(0.3)
+
+            # Turn 180 to scan opposite direction (cans might be behind us)
+            self.log("Turning 180 to scan environment...")
+            try:
+                self.motor.turn(180)
+            except Exception as e:
+                self.log(f"Turn error: {e}")
+            time.sleep(0.3)
+
+            # Now search forward (which is now the direction we came from)
             # Search for next same-color can (exactly like t8 search)
             can, dist = self._search_for_can_continuous(target_color=self.can_color, max_distance_inches=70)
 
@@ -1814,12 +1834,13 @@ class TestRunner:
                 self._show_can_found(img, dets, can)
             time.sleep(0.5)
 
-            # Approach until can is centered (like t5 visual servo)
-            self.log(f"Approaching {self.can_color} can #{cans_collected + 1}...")
+            # Approach using t5() - EXACTLY like t8 does (same logic for ALL cans)
+            self.log(f"Approaching {self.can_color} can #{cans_collected + 1} (using t5)...")
+            self.motor._init()
             self.motor._raven.set_motor_encoder(self.motor._L, 0)
             self.motor._raven.set_motor_encoder(self.motor._R, 0)
 
-            if not self._approach_and_center_can(self.can_color):
+            if not self.t5():  # Use actual t5, same as first can
                 self.log("Failed to approach - proceeding to zone")
                 break
 
