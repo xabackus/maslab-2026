@@ -4,7 +4,9 @@ import time
 import numpy as np
 from config import (FRAME_WIDTH, FRAME_HEIGHT, MIN_CONFIDENCE,
                     MIN_CAN_HEIGHT_PX, MAX_CAN_HEIGHT_PX, CENTER_TOLERANCE_PX,
-                    BLUE_SAFETY_DISTANCE_M, CLAW_REACH_INCHES)
+                    BLUE_SAFETY_DISTANCE_M, CLAW_REACH_INCHES, MOVE_MAX_SPEED,
+                    STEERING_KP, MAX_STEERING, DRIVE_SPEED, MIN_DRIVE_SPEED,
+                    APPROACH_CAN_DISTANCE_INCHES, CAMERA_TO_FRONT_OFFSET_INCHES)
 from depth import RealSenseCamera
 from yolo import YOLODetector
 from hsv import BlueBoundaryDetector
@@ -24,6 +26,8 @@ class TestRunner:
         self.status = ""
         self.abort = False
         self.can_color = None
+        self.clicked_pixel = None  # (x, y) for click-to-measure in test 8
+        self.clicked_depth_info = None  # (depth_m, horiz_in, horiz_cm) for display
 
     def frame(self):
         """Get current frame with detections. Returns (img, yolo_dets, hsv_dets)."""
@@ -44,6 +48,23 @@ class TestRunner:
         print(f"  {msg}")
         self.status = msg
 
+    def _mouse_callback(self, event, x, y, flags, param):
+        """Mouse callback for click-to-measure depth in test 8."""
+        if event == cv2.EVENT_LBUTTONDOWN:
+            # Get depth at clicked pixel
+            depth_m = self.cam.get_depth(x, y)
+            if depth_m > 0:
+                # Calculate horizontal distance (same as in t5)
+                horiz_cm = get_horizontal_distance(depth_m * 100)
+                horiz_in = horiz_cm / 2.54
+                self.clicked_pixel = (x, y)
+                self.clicked_depth_info = (depth_m, horiz_in, horiz_cm)
+                print(f"\n  [CLICK] Pixel ({x}, {y}): Depth={depth_m:.3f}m ({depth_m*100:.1f}cm) | Horizontal={horiz_in:.1f}in ({horiz_cm:.1f}cm)")
+            else:
+                self.clicked_pixel = (x, y)
+                self.clicked_depth_info = None
+                print(f"\n  [CLICK] Pixel ({x}, {y}): No valid depth")
+
     def _display_search_frame(self, img, dets, blues, check_count, distance_moved):
         """Display frame during search with search status."""
         if img is None:
@@ -53,12 +74,47 @@ class TestRunner:
         disp = self.yolo.draw(img.copy())
         disp = self.hsv.draw(disp)
         
+        # Draw clicked pixel marker and info if available
+        if self.clicked_pixel is not None:
+            px, py = self.clicked_pixel
+            # Draw crosshair at clicked pixel
+            cv2.line(disp, (px-10, py), (px+10, py), (0, 255, 255), 2)
+            cv2.line(disp, (px, py-10), (px, py+10), (0, 255, 255), 2)
+            cv2.circle(disp, (px, py), 3, (0, 255, 255), -1)
+            
+            # Display depth info near clicked pixel
+            if self.clicked_depth_info:
+                depth_m, horiz_in, horiz_cm = self.clicked_depth_info
+                info_text = f"({px},{py}): {depth_m*100:.1f}cm | H:{horiz_in:.1f}in"
+                # Draw text background
+                text_size = cv2.getTextSize(info_text, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)[0]
+                text_x = max(5, min(px - text_size[0]//2, 640 - text_size[0] - 5))
+                text_y = max(20, py - 15)
+                cv2.rectangle(disp, (text_x-2, text_y-text_size[1]-2), 
+                            (text_x+text_size[0]+2, text_y+2), (0, 0, 0), -1)
+                cv2.putText(disp, info_text, (text_x, text_y), 
+                           cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1)
+            else:
+                # No valid depth
+                info_text = f"({px},{py}): No depth"
+                text_size = cv2.getTextSize(info_text, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)[0]
+                text_x = max(5, min(px - text_size[0]//2, 640 - text_size[0] - 5))
+                text_y = max(20, py - 15)
+                cv2.rectangle(disp, (text_x-2, text_y-text_size[1]-2), 
+                            (text_x+text_size[0]+2, text_y+2), (0, 0, 0), -1)
+                cv2.putText(disp, info_text, (text_x, text_y), 
+                           cv2.FONT_HERSHEY_SIMPLEX, 0.5, (128, 128, 128), 1)
+        
         # Add search status overlay
         cv2.rectangle(disp, (0, 0), (640, 60), (40, 40, 40), -1)
         cv2.putText(disp, f"SEARCHING - Forward check {check_count}", (10, 25), 
                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
         cv2.putText(disp, f"Cans: {len([d for d in (dets or []) if d.is_can])} | Blue: {len(blues)}", (10, 50), 
                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, (200, 200, 200), 1)
+        
+        # Add click instruction
+        cv2.putText(disp, "Click pixel to measure depth", (400, 50), 
+                   cv2.FONT_HERSHEY_SIMPLEX, 0.4, (150, 150, 255), 1)
         
         # Highlight any cans found
         if dets:
@@ -539,201 +595,149 @@ class TestRunner:
 
     # Level 3: Behavior
     def t8(self):
-        print("\n=== [8] Search Mode ===")
+        """Fast continuous search - moves forward while detecting cans, locks on instantly when found."""
+        print("\n=== [8] Search Mode (Continuous) ===")
+        print("  Click on any pixel to measure depth!")
         self.abort = False
         
-        # Ensure we have fresh frames before starting
-        print("Getting initial frame...")
-        img = None
-        for _ in range(5):
-            img, dets, blues = self.frame()
-            if img is not None:
-                print("  Frame received")
-                break
-            time.sleep(0.1)
+        # Set up mouse callback for click-to-measure
+        self.clicked_pixel = None
+        self.clicked_depth_info = None
+        cv2.setMouseCallback('Tests', self._mouse_callback)
+        
+        # Quick initialization - get one frame to verify camera
+        img, dets, blues = self.frame()
         if img is None:
-            self.log("Failed to get camera frames"); return False
+            self.log("Failed to get camera frames")
+            cv2.setMouseCallback('Tests', lambda *args: None)  # Clear callback
+            return False
         
-        # Phase 1: Fast initial forward movement (straight line, very fast)
-        self.log("Phase 1: Fast forward movement (straight line)...")
-        self.motor.stop()
-        time.sleep(0.3)  # Longer pause before starting movement
-        
-        # Move forward quickly at higher speed using drive_forward_continuous
-        # Reset encoders for distance tracking
+        # Initialize motors and reset encoders
         self.motor._init()
         self.motor._raven.set_motor_encoder(self.motor._L, 0)
         self.motor._raven.set_motor_encoder(self.motor._R, 0)
         
-        target_inches = 30
-        # Calculate COUNTS_PER_INCH (same as motor.py)
+        # Search parameters
         import math
         from config import WHEEL_DIAMETER_INCHES, ENCODER_COUNTS_PER_REV
         COUNTS_PER_INCH = ENCODER_COUNTS_PER_REV / (math.pi * WHEEL_DIAMETER_INCHES)
-        target_counts = target_inches * COUNTS_PER_INCH
-        fast_speed = 45  # Higher speed for fast initial movement (default is 20)
+        search_speed = 40  # Fast search speed
+        max_search_distance_inches = 60  # Maximum distance to search before giving up
+        max_search_counts = max_search_distance_inches * COUNTS_PER_INCH
         
-        self.log(f"Moving forward quickly ({target_inches} inches at speed {fast_speed})...")
+        # Continuous search loop - move forward while detecting
+        self.log("Starting continuous search - moving forward while detecting...")
+        can_found = None
+        consecutive_detections = 0
+        required_consecutive = 2  # Need 2 consecutive detections to lock on (reduces false positives)
         
-        # Drive forward at high speed until target distance reached
-        # Check for blue boundaries periodically during movement using HSV detection
-        blue_check_counter = 0
-        blue_check_interval = 15  # Check every 15 iterations (~150ms) - balance between safety and performance
-        blue_encountered = False
-        actual_inches = 0
-        
+        loop_count = 0
         while True:
+            if self.abort:
+                self.motor.stop()
+                cv2.setMouseCallback('Tests', lambda *args: None)  # Clear callback
+                return False
+            
+            loop_count += 1
+            
+            # Get frame and process detections (while moving!)
+            img, dets, blues = self.frame()
+            
+            # Check encoder distance
             left_counts = abs(self.motor._raven.get_motor_encoder(self.motor._L))
             right_counts = abs(self.motor._raven.get_motor_encoder(self.motor._R))
             avg_counts = (left_counts + right_counts) / 2
+            distance_moved = avg_counts / COUNTS_PER_INCH
             
-            if avg_counts >= target_counts:
-                break
+            # Check if we've searched far enough
+            if avg_counts >= max_search_counts:
+                self.motor.stop()
+                self.log(f"Max search distance reached ({distance_moved:.1f}in) - no can found")
+                cv2.setMouseCallback('Tests', lambda *args: None)  # Clear callback
+                return False
             
-            # Check for blue boundaries periodically (not every loop for performance)
-            blue_check_counter += 1
-            if blue_check_counter >= blue_check_interval:
-                blue_check_counter = 0
-                
-                # Get frame and detect blue boundaries using HSV
-                img, dets, blues = self.frame()
-                
-                if blues:
-                    # Check if blue boundary is too close using existing blue_safe function
-                    safe, nearest_blue_dist = self.blue_safe(blues)
+            # Check for blue boundaries (safety check)
+            if blues:
+                safe, nearest_blue_dist = self.blue_safe(blues)
+                if not safe:
+                    # Blue boundary too close - stop and avoid
+                    self.motor.stop()
+                    nearest_blue_cm = nearest_blue_dist * 100
+                    self.log(f"⚠️ BLUE BOUNDARY at {nearest_blue_cm:.0f}cm! Avoiding...")
                     
-                    if not safe:
-                        # Blue boundary too close - stop immediately
-                        self.motor.stop()
-                        blue_encountered = True
-                        nearest_blue_cm = nearest_blue_dist * 100
-                        actual_inches = avg_counts / COUNTS_PER_INCH
-                        
-                        self.log(f"⚠️ BLUE BOUNDARY DETECTED at {nearest_blue_cm:.0f}cm! Stopping movement...")
-                        self.log(f"Movement stopped early at {actual_inches:.1f}in (target: {target_inches}in)")
-                        
-                        # Back up for safety margin
+                    # Back up and turn
+                    time.sleep(0.2)
+                    try:
+                        self.motor.move(-6)
                         time.sleep(0.2)
-                        backup_inches = 6
-                        self.log(f"Backing up {backup_inches} inches for safety...")
-                        try:
-                            backup_actual = self.motor.move(-backup_inches)
-                            self.log(f"Backed up {abs(backup_actual):.1f} inches")
-                            time.sleep(0.3)
-                        except Exception as e:
-                            self.log(f"Backup error: {e}")
-                        
-                        # Turn to avoid blue boundary and continue search
-                        self.log("Turning 90 degrees to avoid blue boundary...")
+                        self.motor.turn(90)
                         time.sleep(0.2)
-                        try:
-                            turn_actual = self.motor.turn(90)
-                            self.log(f"Turned {turn_actual:.1f} degrees")
-                            time.sleep(0.3)
-                        except Exception as e:
-                            self.log(f"Turn error: {e}")
+                        # Reset encoders after turn
+                        self.motor._raven.set_motor_encoder(self.motor._L, 0)
+                        self.motor._raven.set_motor_encoder(self.motor._R, 0)
+                    except Exception as e:
+                        self.log(f"Blue avoidance error: {e}")
+                    continue
+            
+            # Display frame with search status and clicked pixel info
+            if img is not None:
+                self._display_search_frame(img, dets, blues, loop_count, distance_moved)
+            
+            # Look for cans while moving
+            if img is not None and dets:
+                t = get_best_can(dets)
+                
+                if t and t.confidence >= MIN_CONFIDENCE:
+                    # Check if blue blocks path to can
+                    if not blue_blocks_path(blues, t):
+                        consecutive_detections += 1
                         
-                        break
-            
-            # Drive forward at high speed with encoder-based straight-line correction
-            _, _, _ = self.motor.drive_forward_continuous(fast_speed, 0)  # No visual steering, just encoder correction
-            time.sleep(0.01)
-        
-        self.motor.stop()
-        
-        # Verify movement accuracy
-        if not blue_encountered:
-            final_left = abs(self.motor._raven.get_motor_encoder(self.motor._L))
-            final_right = abs(self.motor._raven.get_motor_encoder(self.motor._R))
-            final_avg = (final_left + final_right) / 2
-            actual_inches = final_avg / COUNTS_PER_INCH
-            encoder_diff = abs(final_right - final_left)
-            
-            self.log(f"Movement complete: {actual_inches:.1f}in (target: {target_inches}in) | Encoder diff: {encoder_diff:.0f}")
-        else:
-            # Already logged above when blue was encountered
-            encoder_diff = abs(abs(self.motor._raven.get_motor_encoder(self.motor._R)) - 
-                             abs(self.motor._raven.get_motor_encoder(self.motor._L)))
-            self.log(f"Movement stopped due to blue boundary | Final encoder diff: {encoder_diff:.0f}")
-        
-        # Longer pause for robot to fully settle after fast movement
-        time.sleep(0.8)  # Increased from 0.3s - robot needs time to settle
-        
-        # Phase 2: Stop and check FOV for can (with multiple frame verification)
-        self.log("Phase 2: Stopped - scanning FOV for can...")
-        self.motor.stop()
-        time.sleep(0.5)  # Increased from 0.3s - let robot fully settle
-        
-        # Get multiple frames to verify can detection (more accurate)
-        can_detections = []
-        for check_attempt in range(3):
-            img, dets, blues = self.frame()
-            if img is None:
-                self.log(f"  Check {check_attempt+1}/3: No frame"); 
-                time.sleep(0.2)
-                continue
-            
-            # Display frame
-            self._display_search_frame(img, dets or [], blues, check_attempt+1, actual_inches)
-            
-            # Look for can in FOV
-            if not dets:
-                dets = []
-            
-            t = get_best_can(dets)
-            if t and t.confidence >= MIN_CONFIDENCE:
-                can_detections.append(t)
-                self.log(f"  Check {check_attempt+1}/3: Found {t.class_name} (conf: {t.confidence:.0%})")
+                        # Display search status
+                        if loop_count % 10 == 0:  # Log every 10th frame
+                            self.log(f"Searching... {distance_moved:.1f}in | Can detected: {t.class_name} ({consecutive_detections}/{required_consecutive})")
+                        
+                        # Lock on when we have consecutive detections
+                        if consecutive_detections >= required_consecutive:
+                            can_found = t
+                            self.motor.stop()  # Stop immediately when can is locked
+                            self.log(f"🔒 LOCKED ON: {t.class_name} at {distance_moved:.1f}in!")
+                            break
+                    else:
+                        consecutive_detections = 0  # Reset if blue blocks path
+                else:
+                    consecutive_detections = 0  # Reset if no good can
             else:
-                self.log(f"  Check {check_attempt+1}/3: No can detected")
+                consecutive_detections = 0  # Reset if no detections
             
-            time.sleep(0.3)  # Pause between checks
+            # Continue moving forward while searching
+            _, _, _ = self.motor.drive_forward_continuous(search_speed, 0)  # Straight line, encoder correction only
+            time.sleep(0.02)  # Fast loop - 20ms (~50fps processing)
         
-        # Verify we consistently found a can
-        if not can_detections:
-            self.log("No can found in FOV after fast movement (checked 3 times)")
+        # Can found! Transition immediately to approach (no pause)
+        if can_found is None:
+            self.motor.stop()
+            self.log("Search complete - no can found")
+            cv2.setMouseCallback('Tests', lambda *args: None)  # Clear callback
             return False
         
-        # Use the can with highest confidence from all detections
-        t = max(can_detections, key=lambda d: d.confidence)
-        self.log(f"Found {t.class_name} in FOV! (best of {len(can_detections)} detections, conf: {t.confidence:.0%})")
-        
-        # Get final frame and show can found
+        # Show can found briefly
         img, dets, blues = self.frame()
         if img is not None:
-            self._show_can_found(img, dets, t)
+            self._show_can_found(img, dets, can_found)
+        time.sleep(0.5)  # Brief visual confirmation
         
-        # Longer pause before approach to ensure everything is settled
-        time.sleep(2.0)  # Increased from 1.5s - more time to verify and prepare
+        # Immediately transition to approach - seamless connection
+        self.log("Transitioning to approach...")
         
-        # Phase 3: Approach the can directly (t5 handles alignment internally)
-        self.log("Phase 3: Approaching can...")
-        
-        # Verify can is still visible before approach
-        img, dets, _ = self.frame()
-        if img is None:
-            self.log("No frame before approach"); return False
-        
-        # Re-check can is still there
-        approach_can = None
-        if dets:
-            for d in dets:
-                if d.is_can and (not approach_can or d.confidence > approach_can.confidence):
-                    approach_can = d
-        
-        if not approach_can or approach_can.confidence < MIN_CONFIDENCE:
-            self.log("Can disappeared before approach - aborting")
-            return False
-        
-        self.log(f"Can verified before approach: {approach_can.class_name} (conf: {approach_can.confidence:.0%})")
-        time.sleep(0.5)  # Final pause before approach
-        
-        # Reset encoders before approach to ensure clean baseline
+        # Reset encoders for approach
         self.motor._init()
         self.motor._raven.set_motor_encoder(self.motor._L, 0)
         self.motor._raven.set_motor_encoder(self.motor._R, 0)
         
-        # Call approach directly - it will handle alignment and approach
+        # Clear callback before transitioning to approach
+        cv2.setMouseCallback('Tests', lambda *args: None)
+        
+        # Call t5() approach - it will handle the rest
         return self.t5()
 
     def t9(self):
