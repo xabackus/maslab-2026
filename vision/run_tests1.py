@@ -850,30 +850,47 @@ class TestRunner:
         return True
 
     def t10(self):
+        """Turn around 180 degrees, find zone, and navigate to it (same as t9)."""
         print("\n=== [A] Turn Around and Find Zone ===")
-        """Turn around 180 degrees and search for matching zone (assumes can is already grabbed)."""
         self.abort = False
-        # Ensure motors are stopped and power supply has recovered (especially after grab)
+        
+        # Get can color (use stored color or default to green)
+        color = self.can_color
+        if not color:
+            color = 'green'
+            self.log("No can color stored, defaulting to green")
+        else:
+            color = color.replace('_can', '') if '_can' in color else color
+        
+        zone_name = f"{color}_zone"
+        
+        self.log(f"Navigating to {zone_name} (can color: {color})")
+        
+        # Phase 1: Ensure motors stopped and recovery delay (especially after grab)
         self.motor.stop()
         time.sleep(0.3)  # Recovery delay - critical if called after t7 (grab)
         
-        color = self.can_color or 'green'
-        self.log(f"Turning around 180 degrees to face zone direction ({color} zone)...")
-        
-        # Turn 180 degrees to face opposite direction (towards zone)
-        actual_turn = self.motor.turn(180)
-        self.log(f"Turned {actual_turn:.1f}deg")
+        # Phase 2: Turn 180 degrees to face zone direction
+        self.log(f"Turning 180 degrees to face zone direction...")
+        try:
+            actual_turn = self.motor.turn(180)
+            self.log(f"Turned {actual_turn:.1f}deg")
+        except Exception as e:
+            self.log(f"Turn error: {e}")
+            return False
         
         # Let things settle after turn
         time.sleep(0.3)
         
-        # Enhanced zone search - similar to t9 but after turning
-        self.log(f"Searching for {color}_zone...")
+        # Phase 3: Search for zone (scan FOV)
+        self.log(f"Searching for {zone_name}...")
+        zone_found = None
+        
         for search_iter in range(12):
             if self.abort:
                 return False
             
-            img, dets, _ = self.frame()
+            img, dets, blues = self.frame()
             if img is None:
                 time.sleep(0.1)
                 continue
@@ -881,34 +898,181 @@ class TestRunner:
             # Look for matching zone
             zones = [d for d in dets if d.is_zone and color in d.class_name and d.depth_m > 0]
             if zones:
-                zone = zones[0]
-                # Measure distance to zone
-                h_in = get_horizontal_distance(zone.depth_m * 100) / 2.54
-                self.log(f"Found {zone.class_name} at {h_in:.1f}in")
-                
-                # Visual feedback - highlight zone
-                if img is not None:
-                    disp = self.yolo.draw(img.copy())
-                    x, y, w, h = zone.bbox
-                    cv2.rectangle(disp, (x-5, y-5), (x+w+5, y+h+5), (0, 255, 0), 4)
-                    cv2.putText(disp, f"ZONE: {zone.class_name}", (x, y-10), 
-                               cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
-                    cv2.putText(disp, f"Distance: {h_in:.1f}in", (x, y+h+20), 
-                               cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1)
-                    cv2.imshow('Tests', disp)
-                    cv2.waitKey(500)
-                
-                return True
+                # Find nearest zone (smallest depth)
+                zone_found = min(zones, key=lambda z: z.depth_m)
+                zone_h_in = get_horizontal_distance(zone_found.depth_m * 100) / 2.54
+                self.log(f"Found {zone_found.class_name} at {zone_h_in:.1f}in")
+                break
             
             # Turn 30 degrees to search
             if search_iter < 11:  # Don't turn on last iteration
                 self.motor.stop()
                 time.sleep(0.1)
-                self.motor.turn(30)
-                time.sleep(0.3)
+                try:
+                    self.motor.turn(30)
+                    time.sleep(0.3)
+                except Exception as e:
+                    self.log(f"Search turn error: {e}")
         
-        self.log("Zone not found after search")
-        return False
+        if zone_found is None:
+            self.log(f"Zone {zone_name} not found after search")
+            return False
+        
+        # Visual feedback - highlight zone
+        img, dets, blues = self.frame()
+        if img is not None:
+            disp = self.yolo.draw(img.copy())
+            x, y, w, h = zone_found.bbox
+            cv2.rectangle(disp, (x-5, y-5), (x+w+5, y+h+5), (0, 255, 0), 4)
+            cv2.putText(disp, f"ZONE: {zone_found.class_name}", (x, y-10), 
+                       cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
+            cv2.putText(disp, f"Distance: {zone_h_in:.1f}in", (x, y+h+20), 
+                       cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1)
+            cv2.imshow('Tests', disp)
+            cv2.waitKey(500)
+        
+        # Phase 4: Calculate horizontal distance to zone center
+        x, y, w, h = zone_found.bbox
+        zone_center_x = x + w // 2
+        zone_center_y = y + h // 2
+        
+        # Get depth at zone center
+        depth_m = self.cam.get_depth(zone_center_x, zone_center_y)
+        if depth_m <= 0:
+            # Use detection depth if available
+            if hasattr(zone_found, 'depth_m') and zone_found.depth_m > 0:
+                depth_m = zone_found.depth_m
+            else:
+                self.log("No valid depth at zone center")
+                return False
+        
+        # Calculate horizontal distance to zone center
+        horiz_cm = get_horizontal_distance(depth_m * 100)
+        horiz_in = horiz_cm / 2.54
+        offset_inches = CAMERA_TO_FRONT_OFFSET_INCHES
+        robot_front_distance_inches = horiz_in - offset_inches
+        
+        self.log(f"Zone center at {robot_front_distance_inches:.1f}in from robot front")
+        
+        # Check if blue blocks path
+        if blue_blocks_path(blues, zone_found):
+            self.log("Blue boundary blocks path to zone")
+            return False
+        
+        # Phase 5: Turn to face/center the zone
+        self.log("Turning to face zone center...")
+        original_zone_color = color
+        CENTER_TOLERANCE_PX = 30  # Consider centered if within ±30 pixels
+        
+        # Turn until zone is centered
+        for turn_iter in range(10):  # Max 10 small turns
+            if self.abort:
+                return False
+            
+            img, dets, blues = self.frame()
+            if img is None:
+                time.sleep(0.1)
+                continue
+            
+            # Find zone
+            zone = None
+            for d in dets:
+                if d.is_zone and original_zone_color in d.class_name and d.depth_m > 0:
+                    zone = d
+                    break
+            
+            if zone is None:
+                # Try any zone
+                for d in dets:
+                    if d.is_zone and d.depth_m > 0:
+                        zone = d
+                        break
+            
+            if zone is None:
+                self.log("Lost zone during centering, proceeding anyway...")
+                break
+            
+            # Check if centered
+            x_offset = zone.center[0] - FRAME_WIDTH // 2
+            if abs(x_offset) < CENTER_TOLERANCE_PX:
+                self.log(f"Zone centered (offset: {x_offset:+d}px)")
+                break
+            
+            # Calculate turn angle (rough approximation: ~0.08 degrees per pixel)
+            turn_angle = x_offset * 0.08
+            turn_angle = max(-15, min(15, turn_angle))  # Limit to ±15 degrees
+            
+            self.log(f"Centering zone: offset {x_offset:+d}px, turning {turn_angle:.1f}deg")
+            self.motor.stop()
+            time.sleep(0.1)
+            try:
+                self.motor.turn(turn_angle)
+                time.sleep(0.2)
+            except Exception as e:
+                self.log(f"Turn error: {e}")
+                break
+        
+        # Let things settle after turning
+        self.motor.stop()
+        time.sleep(0.2)
+        
+        # Phase 6: Drive straight forward at max speed using encoders
+        self.log(f"Driving straight forward {robot_front_distance_inches:.1f}in at max speed...")
+        
+        import math
+        from config import WHEEL_DIAMETER_INCHES, ENCODER_COUNTS_PER_REV, HEADING_KP
+        COUNTS_PER_INCH = ENCODER_COUNTS_PER_REV / (math.pi * WHEEL_DIAMETER_INCHES)
+        target_counts = robot_front_distance_inches * COUNTS_PER_INCH
+        
+        # Reset encoders for straight-line drive
+        self.motor._init()
+        self.motor._raven.set_motor_encoder(self.motor._L, 0)
+        self.motor._raven.set_motor_encoder(self.motor._R, 0)
+        
+        # Use max speed for straight drive
+        MAX_DRIVE_SPEED = MOVE_MAX_SPEED
+        
+        self.log(f"Encoder-based straight drive: {robot_front_distance_inches:.2f}in at speed {MAX_DRIVE_SPEED}")
+        
+        while True:
+            if self.abort:
+                self.motor.stop()
+                return False
+            
+            left_counts = abs(self.motor._raven.get_motor_encoder(self.motor._L))
+            right_counts = abs(self.motor._raven.get_motor_encoder(self.motor._R))
+            avg_counts = (left_counts + right_counts) / 2
+            
+            if avg_counts >= target_counts:
+                break
+            
+            # Encoder correction to drive STRAIGHT (like _do_blind_drive)
+            encoder_diff = right_counts - left_counts
+            encoder_correction = encoder_diff * HEADING_KP
+            encoder_correction = max(-5, min(5, encoder_correction))
+            
+            left_speed = MAX_DRIVE_SPEED + encoder_correction
+            right_speed = MAX_DRIVE_SPEED - encoder_correction
+            
+            left_speed = max(0, min(100, left_speed))
+            right_speed = max(0, min(100, right_speed))
+            
+            self.motor._raven.set_motor_speed_factor(self.motor._L, left_speed, reverse=True)
+            self.motor._raven.set_motor_speed_factor(self.motor._R, right_speed, reverse=False)
+            
+            time.sleep(0.01)
+        
+        self.motor.stop()
+        time.sleep(0.1)
+        
+        # Report final position
+        final_left = abs(self.motor._raven.get_motor_encoder(self.motor._L))
+        final_right = abs(self.motor._raven.get_motor_encoder(self.motor._R))
+        actual_inches = ((final_left + final_right) / 2) / COUNTS_PER_INCH
+        encoder_diff = abs(final_right - final_left)
+        
+        self.log(f"✅ Arrived at zone! Traveled {actual_inches:.2f}in | encoder drift: {encoder_diff:.0f} counts")
+        return True
 
     def t12(self):
         """Back up fast, detect another can, and approach it. Assumes claw has already gripped a can."""
