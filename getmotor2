@@ -43,7 +43,7 @@ def main():
         time.sleep(1.0) 
 
         # 3. SELECT THE STEPPER
-        active_stepper = kit.stepper2 if USE_STEPPER_2 else kit.stepper1
+        active_stepper = kit.stepper1
 
         # 4. MOVE THE MOTOR
         print("Step 2: Moving Stepper Forward (500 steps)...")
