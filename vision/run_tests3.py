@@ -918,8 +918,13 @@ class TestRunner:
         self.motor.stop()
         time.sleep(0.5)  # Extended delay for voltage stabilization before claw
         self.claw.close()
-        time.sleep(0.5)
+        time.sleep(0.8)  # Extended recovery delay after claw operation
         self.log(f"Grabbed {self.can_color} can!")
+
+        # Force motor reinitialization after claw operation (voltage recovery)
+        self.log("Reinitializing motors after claw operation...")
+        self.motor._raven = None  # Force reinit
+        time.sleep(0.3)
 
         # After successfully grabbing can, navigate to zone (t10)
         self.log("Transitioning to zone navigation...")
@@ -1827,9 +1832,13 @@ class TestRunner:
         self.motor.stop()
         time.sleep(0.5)  # Extended delay for voltage stabilization before claw
         self.claw.close()
-        time.sleep(0.5)
+        time.sleep(0.8)  # Extended recovery delay after claw operation
         cans_collected = 1
         self.log(f"✅ Grabbed first {self.can_color} can! ({cans_collected} total)")
+
+        # Force motor reinitialization after claw operation (voltage recovery)
+        self.motor._raven = None  # Force reinit
+        time.sleep(0.3)
 
         # Lift with first can
         self.log("Lifting claw with first can...")
@@ -1947,9 +1956,13 @@ class TestRunner:
             self.motor.stop()
             time.sleep(0.5)  # Extended delay for voltage stabilization before claw
             self.claw.close()
-            time.sleep(0.5)
+            time.sleep(0.8)  # Extended recovery delay after claw operation
             cans_collected += 1
             self.log(f"✅ Grabbed stack! ({cans_collected} cans total)")
+
+            # Force motor reinitialization after claw operation (voltage recovery)
+            self.motor._raven = None  # Force reinit
+            time.sleep(0.3)
 
             # Step 4: LIFT again with the stack
             self.log("Lifting with stack...")
