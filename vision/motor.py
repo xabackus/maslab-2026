@@ -408,17 +408,18 @@ class Motor:
 
             # ENCODER correction: if right went more, speed up left
             encoder_diff = rc - lc
-            encoder_cor = encoder_diff * HEADING_KP
-            encoder_cor = max(-5, min(5, encoder_cor))  # Limit encoder correction
+            encoder_cor = encoder_diff * 0.05  # Increased gain for higher speeds
+            encoder_cor = max(-15, min(15, encoder_cor))  # Wider limits
 
             # IMU HEADING correction: maintain starting heading
             current_heading = self._heading()
             heading_error = self._rotation(start_heading, current_heading)  # + = drifted CCW
-            imu_cor = heading_error * HEADING_CORRECTION_KP
-            imu_cor = max(-10, min(10, imu_cor))  # Limit IMU correction
+            imu_cor = heading_error * 1.5  # Much stronger IMU correction
+            imu_cor = max(-20, min(20, imu_cor))  # Wider limits
 
             # Combined correction (both methods reinforce each other)
             total_cor = encoder_cor + imu_cor
+            total_cor = max(-25, min(25, total_cor))  # Allow significant correction
             ls = max(0, min(100, spd + total_cor))
             rs = max(0, min(100, spd - total_cor))
 
