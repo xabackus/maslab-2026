@@ -384,6 +384,7 @@ class TournamentExploration:
         5. Turn 180° to face the board
         6. Correct heading to exactly 0°
         """
+        explore_start_time = time.time()
         self.log("=" * 50)
         self.log("LINEAR EXPLORATION START")
         self.log("=" * 50)
@@ -482,6 +483,15 @@ class TournamentExploration:
             time.sleep(TURN_SETTLE)
 
         self._log_pos("FINAL")
+
+        # Print timing
+        explore_duration = time.time() - explore_start_time
+        self.log(f"")
+        self.log(f"⏱️  EXPLORATION TIME: {explore_duration:.1f} seconds")
+        if explore_duration > 30:
+            self.log(f"⚠️  WARNING: Exceeded 30 second limit by {explore_duration - 30:.1f}s!")
+        else:
+            self.log(f"✓  Within 30 second limit ({30 - explore_duration:.1f}s remaining)")
 
         # Print results
         self._print_results()
@@ -1251,6 +1261,13 @@ class TournamentExploration:
         self.log("=" * 50)
         self.log("GAME PHASE - Continuous can collection (ESC to stop)")
         self.log("=" * 50)
+
+        # Reset position/heading (user manually places robot at origin facing forward)
+        self.pos_x = 0.0
+        self.pos_y = 0.0
+        self._init_imu()  # Reset IMU heading reference
+        self.log(f"Position reset to origin (0, 0), heading calibrated")
+        self._update_map()
 
         # Open claw to start
         self.claw.open()
