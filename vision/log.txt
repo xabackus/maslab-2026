@@ -32,7 +32,7 @@ HEADING_KP = 0.02              # Proportional gain for heading correction
 # CLAW CONFIGURATION
 # =============================================================================
 CLAW_OPEN_POSITION = -27       # Servo degrees for open (-90 to 90)
-CLAW_CLOSE_POSITION = 80       # Servo degrees for closed (-90 to 90)
+CLAW_CLOSE_POSITION = 90      # Servo degrees for closed (-90 to 90)
 CLAW_REACH_INCHES = 8          # How far claw extends from robot front
 
 # =============================================================================
