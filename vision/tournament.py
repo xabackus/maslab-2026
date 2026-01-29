@@ -1526,23 +1526,30 @@ class TournamentExploration:
             # STEP 3: FIND TARGET ZONE
             # =====================================================
             # Strategy:
-            # 1. If we know where the matching zone is (from exploration), turn toward it
-            # 2. Otherwise, turn 180° and search visually
+            # 1. ALWAYS turn 180° first (zones are behind after grabbing)
+            # 2. Then use map data as HINT to refine direction
+            # 3. Visual search from there
             # =====================================================
             self.log("--- STEP 3: Finding zone ---")
 
-            # Check if we have the matching color zone from exploration
+            # ALWAYS turn 180° first - zones are behind us after grabbing
+            self.log("  Turning 180° (zones behind after grab)...")
+            self.motor.turn(180)
+
+            # If we know where the zone is, use it as a hint to refine direction
             if grabbed_color in self.zones_found:
-                # We KNOW where the matching zone is - turn toward it!
                 zone_data = self.zones_found[grabbed_color]
-                turn_angle = self._angle_to_target(zone_data['world_x'], zone_data['world_y'])
-                self.log(f"  {grabbed_color.upper()} zone known at ({zone_data['world_x']:.0f}\", {zone_data['world_y']:.0f}\")")
-                self.log(f"  Turning {turn_angle:.0f}° toward {grabbed_color} zone...")
-                self.motor.turn(turn_angle)
+                hint_angle = self._angle_to_target(zone_data['world_x'], zone_data['world_y'])
+                self.log(f"  {grabbed_color.upper()} zone hint at ({zone_data['world_x']:.0f}\", {zone_data['world_y']:.0f}\")")
+                self.log(f"  Current pos: ({self.pos_x:.0f}\", {self.pos_y:.0f}\"), heading: {self._get_heading():.0f}°")
+                # Only use hint if it's a reasonable adjustment (not a huge turn)
+                if abs(hint_angle) < 90:
+                    self.log(f"  Adjusting {hint_angle:.0f}° toward zone hint...")
+                    self.motor.turn(hint_angle)
+                else:
+                    self.log(f"  Hint angle {hint_angle:.0f}° too large - ignoring, will search visually")
             else:
-                # Don't know where matching zone is - turn 180° and search
-                self.log(f"  No {grabbed_color} zone in map - turning 180° to search...")
-                self.motor.turn(180)
+                self.log(f"  No {grabbed_color} zone in map - will search visually")
 
             # Survey for zone - ONLY accept matching color if we know it exists
             matching_zone_exists = grabbed_color in self.zones_found
