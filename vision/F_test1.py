@@ -1,11 +1,18 @@
 """
 MASLAB 2026 Final Competition Autonomous
 
-3-Can Stacking Sequence:
+TWO OPERATING MODES:
+
+1. STACKING MODE (3-Can Stacking) - Uses lift motor
     CAN 1: Search > Approach > Grab > Backup > Lift
     CAN 2: Search (same color) > Approach > Stack > Backup > Lift
     CAN 3: Search (same color) > Approach > Stack
     THEN:  Navigate to zone > Deposit
+
+2. SIMPLE MODE (No Stacking) - No lift motor needed!
+    For each can: Search > Approach > Grab > Backup > Zone > Deposit
+    Repeat until time runs out
+    Supports color priority (e.g., yellow first for more points)
 
 Key Features:
     Visual steering with YOLO detection
@@ -13,12 +20,16 @@ Key Features:
     Blue boundary safety (stop at 30cm, can cross 12in when chasing)
     Grab verification
     Voltage recovery for claw operations
+    Color priority option (yellow > green > red, configurable)
 
 Controls:
-    [F] Full auto (3-can stacking)
-    [S] Single-can mode
+    [F] Full auto (3-can stacking mode)
+    [N] Simple mode (no stacking - for when lift doesn't work)
+    [Y] Simple mode with YELLOW priority
+    [S] Single-can test (one can only)
     [1-8] Phase unit tests
     [C] Claw calibration
+    [L] Lift motor test
     [ESC] Abort
     [Q] Quit
 
@@ -1570,6 +1581,205 @@ class FinalAutonomous:
         return total_deposited > 0
 
     # =========================================================================
+    # SIMPLE MODE - No stacking, one can at a time (for when lift doesn't work)
+    # =========================================================================
+
+    def run_simple_mode(self, color_priority=None):
+        """
+        SIMPLE MODE: Grab one can at a time, deposit, repeat.
+        No stacking, no lift operations required!
+
+        This is the fallback mode when the lift/stepper motor doesn't work.
+        Still gets points by depositing cans one at a time.
+
+        Args:
+            color_priority: List of colors to prioritize, e.g., ['yellow', 'green', 'red']
+                           If None, takes closest can regardless of color.
+                           Yellow cans are often worth more points!
+
+        Flow per can:
+            1. SEARCH - Find can (prioritize color if specified)
+            2. APPROACH - Visual servo to can
+            3. GRAB - Close claw
+            4. BACKUP - Back up (no lift!)
+            5. NAVIGATE - Turn 180°, find matching zone
+            6. DEPOSIT - Open claw, back up
+            7. Turn 180° and repeat
+        """
+        print("\n" + "=" * 70)
+        print("=== SIMPLE MODE (NO STACKING) ===")
+        if color_priority:
+            print(f"=== COLOR PRIORITY: {' > '.join(color_priority)} ===")
+        else:
+            print("=== COLOR PRIORITY: None (closest can) ===")
+        print("=" * 70)
+
+        # Reset state
+        self.abort = False
+        self.cans_collected = 0
+        self.locked_can_color = None
+        run_number = 1
+        total_deposited = 0
+
+        # Track which colors we've deposited and where (for optimization)
+        color_zone_map = {}  # {color: zone_direction} for future optimization
+
+        # INITIALIZE: Open claw (no lift init needed!)
+        self.log("=" * 50, level="INIT")
+        self.log("SIMPLE MODE INITIALIZING...", level="INIT")
+        self.log("  Opening claw...", level="INIT")
+        self._safe_claw_open()
+        self.log("  (Skipping lift - not used in simple mode)", level="INIT")
+        self.log("INIT COMPLETE", level="INIT")
+        self.log("=" * 50, level="INIT")
+
+        while not self.abort:
+            print(f"\n{'=' * 70}")
+            print(f"  SIMPLE MODE - RUN #{run_number} | Total deposited: {total_deposited}")
+            print(f"{'=' * 70}")
+
+            # Reset for this run
+            self.cans_collected = 0
+            self.locked_can_color = None
+
+            # =====================================================
+            # STEP 1: SEARCH - Find a can (with color priority)
+            # =====================================================
+            self.log("\n" + "=" * 50, level="SIMPLE")
+            self.log("SIMPLE: Searching for can...", level="SIMPLE")
+            self.log("=" * 50, level="SIMPLE")
+
+            can = None
+
+            # If color priority specified, try each color in order
+            if color_priority:
+                for target_color in color_priority:
+                    self.log(f"SIMPLE: Looking for {target_color} can...", level="SIMPLE")
+                    can = self._phase_search(run_number, target_color=target_color)
+                    if can:
+                        self.log(f"SIMPLE: Found {target_color} can!", level="SIMPLE")
+                        break
+                    self.log(f"SIMPLE: No {target_color} can found, trying next color...", level="SIMPLE")
+
+                # If no priority colors found, try any can
+                if can is None:
+                    self.log("SIMPLE: No priority cans found, trying ANY can...", level="SIMPLE")
+                    can = self._phase_search(run_number, target_color=None)
+            else:
+                # No priority - just find closest can
+                can = self._phase_search(run_number, target_color=None)
+
+            if can is None:
+                self.log("SIMPLE: No can found - ending autonomous", level="WARN")
+                break
+
+            # =====================================================
+            # STEP 2: APPROACH - Get to the can
+            # =====================================================
+            self.log(f"SIMPLE: Approaching {self.locked_can_color} can...", level="SIMPLE")
+            if not self._phase_approach(for_stacking=False):
+                self.log("SIMPLE: Approach failed - trying next search", level="WARN")
+                run_number += 1
+                continue
+
+            # =====================================================
+            # STEP 3: GRAB - Close claw on can
+            # =====================================================
+            self.log("SIMPLE: Grabbing can...", level="SIMPLE")
+            if not self._phase_grab():
+                self.log("SIMPLE: Grab failed - trying next search", level="WARN")
+                run_number += 1
+                continue
+
+            # Save the color for zone matching
+            grabbed_color = self.locked_can_color
+            self.log(f"SIMPLE: Grabbed {grabbed_color} can!", level="SIMPLE")
+
+            # =====================================================
+            # STEP 4: BACKUP (no lift in simple mode!)
+            # =====================================================
+            self.log(f"SIMPLE: Backing up {BACKUP_AFTER_GRAB_INCHES}in (no lift)...", level="SIMPLE")
+            self._reset_encoders("SIMPLE_BACKUP")
+            try:
+                self.motor.move(-BACKUP_AFTER_GRAB_INCHES)
+            except Exception as e:
+                self.log(f"SIMPLE: Backup error: {e}", level="ERROR")
+            self._log_encoders("SIMPLE_BACKUP_END")
+            time.sleep(0.2)
+
+            # =====================================================
+            # STEP 5: NAVIGATE TO ZONE
+            # =====================================================
+            self.log(f"SIMPLE: Navigating to {grabbed_color}_zone...", level="SIMPLE")
+            if not self._phase_navigate_to_zone():
+                self.log("SIMPLE: Zone navigation failed - depositing here", level="WARN")
+
+            # =====================================================
+            # STEP 6: DEPOSIT
+            # =====================================================
+            self.log("SIMPLE: Depositing can...", level="SIMPLE")
+            self._phase_deposit_simple()  # Use simple deposit (no lift lowering)
+
+            total_deposited += 1
+            self.log(f"\nSIMPLE RUN #{run_number} COMPLETE: Deposited 1 {grabbed_color} can, Total: {total_deposited}", level="SIMPLE")
+
+            # Track where we deposited (for future optimization)
+            color_zone_map[grabbed_color] = self.last_survey.get('nearest_zone', {}).get('direction', 'unknown') if self.last_survey else 'unknown'
+
+            # Turn 180° for next run
+            self.log("SIMPLE: Turning 180° for next run...", level="SIMPLE")
+            self._log_encoders("BEFORE_NEXT_SIMPLE")
+            try:
+                self.motor.turn(180)
+            except Exception as e:
+                self.log(f"Turn error: {e}", level="ERROR")
+            self._log_encoders("AFTER_NEXT_SIMPLE")
+            time.sleep(0.3)
+
+            run_number += 1
+
+        # Clean up
+        self.motor.stop()
+
+        print(f"\n{'=' * 70}")
+        print(f"  SIMPLE MODE COMPLETE!")
+        print(f"  Total cans deposited: {total_deposited}")
+        print(f"  Total runs: {run_number - 1}")
+        print(f"{'=' * 70}")
+
+        return total_deposited > 0
+
+    def _phase_deposit_simple(self):
+        """
+        SIMPLE DEPOSIT - Just open claw and backup (no lift operations).
+        Used in simple mode when lift motor isn't available.
+        """
+        self.log("=" * 60, level="PHASE")
+        self.log("SIMPLE DEPOSIT (no lift)", level="PHASE")
+        self.log("=" * 60, level="PHASE")
+
+        # No lift lowering needed in simple mode!
+
+        # Release
+        self.log("DEPOSIT: Opening claw to release can...", level="DEPOSIT")
+        self._safe_claw_open()
+        time.sleep(0.3)
+
+        # Back up
+        self.log(f"DEPOSIT: Backing up {BACKUP_AFTER_DEPOSIT_INCHES}in...", level="DEPOSIT")
+        self._reset_encoders("SIMPLE_DEPOSIT_BACKUP")
+        try:
+            self.motor.move(-BACKUP_AFTER_DEPOSIT_INCHES)
+        except Exception as e:
+            self.log(f"DEPOSIT: Backup error: {e}", level="ERROR")
+            return False
+        self._log_encoders("SIMPLE_DEPOSIT_BACKUP_END")
+
+        self.cans_collected = 0
+        self.log("SIMPLE DEPOSIT: Complete!", level="DEPOSIT")
+        return True
+
+    # =========================================================================
     # PHASE UNIT TESTS - Test each phase individually
     # =========================================================================
 
@@ -2074,8 +2284,15 @@ class TestRunner:
         print("\n" + "=" * 60)
         print("AVAILABLE COMMANDS:")
         print("=" * 60)
-        print("  [F] - Full autonomous (3-can stacking)")
-        print("  [S] - Single-can mode (no stacking)")
+        print("  AUTONOMOUS MODES:")
+        print("  [F] - Full autonomous (3-can STACKING mode)")
+        print("  [N] - SIMPLE mode (no stacking - one can at a time)")
+        print("  [Y] - SIMPLE mode with YELLOW priority")
+        print("  [G] - SIMPLE mode with GREEN priority")
+        print("  [R] - SIMPLE mode with RED priority")
+        print("  [S] - Single-can test (one can only, then stop)")
+        print()
+        print("  CALIBRATION:")
         print("  [C] - Claw calibration")
         print("  [L] - Lift motor test (stepper calibration)")
         print("  [D] - Toggle depth overlay (click to see depth)")
@@ -2162,19 +2379,19 @@ class TestRunner:
                            cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1)
 
                 # Instructions (smaller)
-                cv2.rectangle(disp, (0, 35), (200, 130), (30, 30, 30), -1)
-                cv2.putText(disp, "[F] Full Auto", (5, 50),
+                cv2.rectangle(disp, (0, 35), (210, 145), (30, 30, 30), -1)
+                cv2.putText(disp, "[F] Stacking [N] Simple", (5, 50),
                            cv2.FONT_HERSHEY_SIMPLEX, 0.4, (0, 255, 0), 1)
-                cv2.putText(disp, "[S] Single-can", (5, 65),
+                cv2.putText(disp, "[Y]ellow [G]reen [R]ed priority", (5, 65),
+                           cv2.FONT_HERSHEY_SIMPLEX, 0.4, (0, 255, 255), 1)
+                cv2.putText(disp, "[S] Single-can test", (5, 80),
                            cv2.FONT_HERSHEY_SIMPLEX, 0.4, (0, 200, 255), 1)
-                cv2.putText(disp, "[1-8] Phase tests", (5, 80),
+                cv2.putText(disp, "[1-8] Phase tests", (5, 95),
                            cv2.FONT_HERSHEY_SIMPLEX, 0.4, (255, 200, 0), 1)
-                cv2.putText(disp, "[C] Claw [L] Lift [D] Depth", (5, 95),
+                cv2.putText(disp, "[C] Claw [L] Lift [D] Depth", (5, 110),
                            cv2.FONT_HERSHEY_SIMPLEX, 0.4, (200, 200, 200), 1)
-                cv2.putText(disp, "[H] Help [Q] Quit | Click=depth", (5, 110),
+                cv2.putText(disp, "[H] Help [Q] Quit [ESC] Abort", (5, 125),
                            cv2.FONT_HERSHEY_SIMPLEX, 0.4, (150, 150, 150), 1)
-                cv2.putText(disp, "[ESC] Abort", (5, 125),
-                           cv2.FONT_HERSHEY_SIMPLEX, 0.4, (0, 0, 255), 1)
 
                 # Status
                 if self.auto.status:
@@ -2191,10 +2408,28 @@ class TestRunner:
                     print("ABORT signal sent!")
                 elif k == ord('h') or k == ord('H'):
                     self.print_help()
+
+                # === AUTONOMOUS MODES ===
                 elif k == ord('f') or k == ord('F'):
+                    # Full stacking mode (3-can)
                     self.auto.run(stack_mode=True)
+                elif k == ord('n') or k == ord('N'):
+                    # Simple mode - no stacking, no color priority
+                    self.auto.run_simple_mode(color_priority=None)
+                elif k == ord('y') or k == ord('Y'):
+                    # Simple mode with YELLOW priority (yellow > green > red)
+                    self.auto.run_simple_mode(color_priority=['yellow', 'green', 'red'])
+                elif k == ord('g') or k == ord('G'):
+                    # Simple mode with GREEN priority (green > yellow > red)
+                    self.auto.run_simple_mode(color_priority=['green', 'yellow', 'red'])
+                elif k == ord('r') or k == ord('R'):
+                    # Simple mode with RED priority (red > yellow > green)
+                    self.auto.run_simple_mode(color_priority=['red', 'yellow', 'green'])
                 elif k == ord('s') or k == ord('S'):
+                    # Single-can test (old behavior)
                     self.auto.run(stack_mode=False)
+
+                # === CALIBRATION ===
                 elif k == ord('c') or k == ord('C'):
                     self.auto.test_claw()
                 elif k == ord('l') or k == ord('L'):
@@ -2202,6 +2437,8 @@ class TestRunner:
                 elif k == ord('d') or k == ord('D'):
                     self.show_depth = not self.show_depth
                     print(f"Depth overlay: {'ON' if self.show_depth else 'OFF'}")
+
+                # === PHASE TESTS ===
                 elif k == ord('1'):
                     self.auto.test_phase_search()
                 elif k == ord('2'):
