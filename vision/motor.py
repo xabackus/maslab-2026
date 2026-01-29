@@ -11,7 +11,7 @@ from adafruit_motor import stepper
 from adafruit_motorkit import MotorKit
 from config import (WHEEL_DIAMETER_INCHES, ENCODER_COUNTS_PER_REV,
                     TURN_MAX_SPEED, TURN_MIN_SPEED, MOVE_MAX_SPEED, MOVE_MIN_SPEED, HEADING_KP,
-                    LIFT_STEPS, LIFT_STEP_DELAY)
+                    LIFT_STEPS, LIFT_STEP_DELAY, LIFT_DISTANCE_CM)
 
 COUNTS_PER_INCH = ENCODER_COUNTS_PER_REV / (math.pi * WHEEL_DIAMETER_INCHES)
 
@@ -79,18 +79,30 @@ class Motor:
             raise
 
     def lift_up(self):
-        """Lift claw up using stepper motor. Returns True if successful."""
+        """
+        Lift claw up using stepper motor. Returns True if successful.
+
+        Uses DOUBLE stepping for more torque.
+        Releases stepper after movement to prevent overheating.
+
+        Calculated from lead screw: {LIFT_DISTANCE_CM}cm = {LIFT_STEPS} steps
+        """
         if self._lift_up:
             print("[LIFT] Already up")
             return True
 
         try:
             self._init_stepper()
-            print(f"[LIFT] Lifting up ({LIFT_STEPS} steps, delay {LIFT_STEP_DELAY}s)...")
+            est_time = LIFT_STEPS * LIFT_STEP_DELAY
+            print(f"[LIFT] Lifting {LIFT_DISTANCE_CM:.1f}cm ({LIFT_STEPS} steps, ~{est_time:.1f}s)...")
 
             for i in range(LIFT_STEPS):
-                self._stepper_kit.stepper1.onestep(direction=stepper.FORWARD, style=stepper.SINGLE)
+                self._stepper_kit.stepper1.onestep(direction=stepper.FORWARD, style=stepper.DOUBLE)
                 time.sleep(LIFT_STEP_DELAY)
+
+            # Release stepper to prevent overheating (coils off)
+            self._stepper_kit.stepper1.release()
+            print("[LIFT] Released (coils off)")
 
             self._lift_up = True
             print("[LIFT] Lift complete")
@@ -101,18 +113,28 @@ class Motor:
             return False
 
     def lift_down(self):
-        """Lower claw using stepper motor. Returns True if successful."""
+        """
+        Lower claw using stepper motor. Returns True if successful.
+
+        Uses DOUBLE stepping for more torque (gravity assist but controlled).
+        Releases stepper after movement to prevent overheating.
+        """
         if not self._lift_up:
             print("[LIFT] Already down")
             return True
 
         try:
             self._init_stepper()
-            print(f"[LIFT] Lowering ({LIFT_STEPS} steps, delay {LIFT_STEP_DELAY}s)...")
+            est_time = LIFT_STEPS * LIFT_STEP_DELAY
+            print(f"[LIFT] Lowering {LIFT_DISTANCE_CM:.1f}cm ({LIFT_STEPS} steps, ~{est_time:.1f}s)...")
 
             for i in range(LIFT_STEPS):
                 self._stepper_kit.stepper1.onestep(direction=stepper.BACKWARD, style=stepper.DOUBLE)
                 time.sleep(LIFT_STEP_DELAY)
+
+            # Release stepper to prevent overheating (coils off)
+            self._stepper_kit.stepper1.release()
+            print("[LIFT] Released (coils off)")
 
             self._lift_up = False
             print("[LIFT] Lower complete")
@@ -244,7 +266,7 @@ class Motor:
         start_time = time.time()
         max_time = 15.0  # Safety timeout for turns
 
-        while abs(cum) < target - 3:
+        while abs(cum) < target - 2:  # Stop closer to target for tighter precision
             loop_count += 1
             elapsed = time.time() - start_time
             
@@ -280,7 +302,7 @@ class Motor:
         last_h = cur
 
         # Fine correction phase - small pulses to hit exact angle
-        CORR_SPEED, TOL, MAX_ATT = 8, 2.0, 3
+        CORR_SPEED, TOL, MAX_ATT = 8, 1.0, 5  # Tighter 1° tolerance, more attempts
         for _ in range(MAX_ATT):
             cur = self._heading()
             cum += self._rotation(last_h, cur)
@@ -303,75 +325,68 @@ class Motor:
         return cum if not cw else -abs(cum)
 
     def move(self, inches):
-        """Move by inches. Positive=forward, negative=backward. Returns actual."""
+        """Move by inches. Positive=forward, negative=backward. Returns actual.
+        Uses both encoder matching AND IMU heading hold to drive straight."""
         if inches == 0: return 0.0
-        print(f"[MOTOR DEBUG] move({inches:.1f}in) - Initializing...")
+        print(f"[MOTOR] move({inches:.1f}in)")
         self._init()
         if self._raven is None:
             raise RuntimeError("Motor initialization failed - Raven is None")
-        print(f"[MOTOR DEBUG] Raven initialized, setting up movement...")
+
         fwd = inches > 0
         target = abs(inches) * COUNTS_PER_INCH
-        print(f"[MOTOR DEBUG] Target: {target:.0f} counts ({abs(inches):.1f} inches)")
-        
+
         # Reset encoders
         self._raven.set_motor_encoder(self._L, 0)
         self._raven.set_motor_encoder(self._R, 0)
-        
-        # Extended delay before starting motors - critical after servo operations
-        # The Raven board needs time to stabilize between servo and motor operations
-        print(f"[MOTOR DEBUG] Waiting for Raven board to stabilize...")
+
+        # Record starting heading for IMU-based correction
+        start_heading = self._heading()
+        print(f"[MOTOR] Target: {abs(inches):.1f}in ({target:.0f} counts), start heading: {start_heading:.1f}°")
+
         time.sleep(0.3)
-        
-        # Start motors with initial speed BEFORE entering loop
-        # This helps overcome voltage sag and ensures motors start moving
-        initial_speed = MOVE_MIN_SPEED + 5  # Start with slightly higher speed
-        print(f"[MOTOR DEBUG] Starting motors with initial speed: {initial_speed}")
+
+        # Start motors
+        initial_speed = MOVE_MIN_SPEED + 5
         if fwd:
             self._raven.set_motor_speed_factor(self._L, initial_speed, reverse=True)
             self._raven.set_motor_speed_factor(self._R, initial_speed, reverse=False)
         else:
             self._raven.set_motor_speed_factor(self._L, initial_speed, reverse=False)
             self._raven.set_motor_speed_factor(self._R, initial_speed, reverse=True)
-        
-        # Give motors extended time to start moving (especially important after voltage sag)
-        # After servo operations, motors may need more time to overcome voltage sag
-        print(f"[MOTOR DEBUG] Waiting for motors to start moving...")
+
         time.sleep(0.4)
-        
+
         # Check initial encoder reading
         lc_start = abs(self._raven.get_motor_encoder(self._L))
         rc_start = abs(self._raven.get_motor_encoder(self._R))
-        print(f"[MOTOR DEBUG] Initial encoder reading: L:{lc_start}, R:{rc_start}")
 
-        # Safety timeout - max 10 seconds for 6 inches (should take ~2-3 seconds normally)
         max_time = 10.0
         start_time = time.time()
         loop_count = 0
         last_avg = 0
         stuck_count = 0
 
+        # Heading correction gain (stronger than encoder-only)
+        HEADING_CORRECTION_KP = 0.5  # degrees -> speed adjustment
+
         while True:
             loop_count += 1
             elapsed = time.time() - start_time
-            
-            # Safety timeout check
+
             if elapsed > max_time:
-                print(f"[MOTOR DEBUG] TIMEOUT after {elapsed:.1f}s - stopping motors")
+                print(f"[MOTOR] TIMEOUT after {elapsed:.1f}s")
                 self._stop()
-                raise RuntimeError(f"Movement timeout after {elapsed:.1f}s - motors may not be responding")
-            
+                raise RuntimeError(f"Movement timeout")
+
             lc, rc = abs(self._raven.get_motor_encoder(self._L)), abs(self._raven.get_motor_encoder(self._R))
             avg = (lc + rc) / 2
-            
-            # Check if motors are stuck (not moving) - but give them more time to start
-            # Wait at least 0.8s before checking for stuck (motors need time after voltage sag)
-            if abs(avg - last_avg) < 1 and elapsed > 0.8:  # No movement for 0.3s after startup delay
+
+            # Stuck detection
+            if abs(avg - last_avg) < 1 and elapsed > 0.8:
                 stuck_count += 1
-                if stuck_count > 30:  # Stuck for 0.3s (30 * 0.01s)
-                    print(f"[MOTOR DEBUG] STUCK - encoders not moving (L:{lc}, R:{rc}, avg:{avg:.0f}) after {elapsed:.1f}s")
-                    print(f"[MOTOR DEBUG] Attempting to restart motors with higher speed...")
-                    # Try restarting with higher speed
+                if stuck_count > 30:
+                    print(f"[MOTOR] STUCK - L:{lc}, R:{rc}")
                     restart_speed = min(50, MOVE_MAX_SPEED)
                     if fwd:
                         self._raven.set_motor_speed_factor(self._L, restart_speed, reverse=True)
@@ -380,34 +395,44 @@ class Motor:
                         self._raven.set_motor_speed_factor(self._L, restart_speed, reverse=False)
                         self._raven.set_motor_speed_factor(self._R, restart_speed, reverse=True)
                     time.sleep(0.3)
-                    # Check again
                     lc_check = abs(self._raven.get_motor_encoder(self._L))
                     rc_check = abs(self._raven.get_motor_encoder(self._R))
                     if lc_check == lc and rc_check == rc:
-                        print(f"[MOTOR DEBUG] Motors still not moving - voltage may be too low")
                         self._stop()
-                        raise RuntimeError(f"Motors stuck - encoders not moving (L:{lc}, R:{rc}) - voltage may be too low after claw operation")
-                    else:
-                        print(f"[MOTOR DEBUG] Motors started after restart!")
-                        stuck_count = 0  # Reset stuck counter
+                        raise RuntimeError(f"Motors stuck")
+                    stuck_count = 0
             else:
                 stuck_count = 0
-            
+
             last_avg = avg
-            
-            if avg >= target: 
-                print(f"[MOTOR DEBUG] Target reached: {avg:.0f} >= {target:.0f} counts")
+
+            if avg >= target:
                 break
-            
+
+            # Distance-based speed - drive fast until close to target
             err = (target - avg) / COUNTS_PER_INCH
-            spd = max(MOVE_MIN_SPEED, min(MOVE_MAX_SPEED, err * 0.8))
-            cor = (rc - lc) * HEADING_KP
-            ls, rs = max(0, min(100, spd + cor)), max(0, min(100, spd - cor))
-            
-            # Debug output every 100 loops (~1 second)
-            if loop_count % 100 == 0:
-                print(f"[MOTOR DEBUG] Loop {loop_count}: L:{lc}, R:{rc}, avg:{avg:.0f}/{target:.0f}, speed:{spd:.1f}, elapsed:{elapsed:.1f}s")
-            
+            spd = max(MOVE_MIN_SPEED, min(MOVE_MAX_SPEED, err * 4.0))
+
+            # ENCODER correction: if right went more, speed up left
+            encoder_diff = rc - lc
+            encoder_cor = encoder_diff * HEADING_KP
+            encoder_cor = max(-5, min(5, encoder_cor))  # Limit encoder correction
+
+            # IMU HEADING correction: maintain starting heading
+            current_heading = self._heading()
+            heading_error = self._rotation(start_heading, current_heading)  # + = drifted CCW
+            imu_cor = heading_error * HEADING_CORRECTION_KP
+            imu_cor = max(-10, min(10, imu_cor))  # Limit IMU correction
+
+            # Combined correction (both methods reinforce each other)
+            total_cor = encoder_cor + imu_cor
+            ls = max(0, min(100, spd + total_cor))
+            rs = max(0, min(100, spd - total_cor))
+
+            # Log every 50 loops
+            if loop_count % 50 == 0:
+                print(f"[MOTOR] L:{lc} R:{rc} diff:{encoder_diff:+d} | heading:{current_heading:.1f}° err:{heading_error:+.1f}° | spd:{spd:.0f} L:{ls:.0f} R:{rs:.0f}")
+
             if fwd:
                 self._raven.set_motor_speed_factor(self._L, ls, reverse=True)
                 self._raven.set_motor_speed_factor(self._R, rs, reverse=False)
@@ -418,6 +443,8 @@ class Motor:
 
         self._stop()
         lc, rc = abs(self._raven.get_motor_encoder(self._L)), abs(self._raven.get_motor_encoder(self._R))
+        final_heading = self._heading()
+        heading_drift = self._rotation(start_heading, final_heading)
         actual = ((lc + rc) / 2) / COUNTS_PER_INCH
-        print(f"[MOTOR DEBUG] Movement complete: {actual:.1f} inches")
+        print(f"[MOTOR] Done: {actual:.1f}in | L:{lc} R:{rc} diff:{rc-lc:+d} | heading drift:{heading_drift:+.1f}°")
         return actual if fwd else -actual
