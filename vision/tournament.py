@@ -1,15 +1,13 @@
 """
 MASLAB 2026 Tournament - Exploration Phase
 
-EXPLORATION (T-shaped pattern):
-    1. Drive 3ft forward, snapshot
-    2. Turn left 90°, snapshot | Turn right 180°, snapshot | Turn left 90° (face forward)
-    3. Drive 3ft forward, snapshot
-    4. Turn left 90°, snapshot
-    5. Drive 2ft forward, snapshot | Turn 180°, snapshot | Drive 2ft, snapshot
-    6. Turn 180°, drive 2ft back to center
-    7. Turn left 90° (face origin), drive 6ft to origin
-    8. Turn 180° to prepare for competition
+EXPLORATION (Linear 3-stop pattern):
+    1. Snapshot forward (at origin)
+    2. Drive 3ft → snapshot forward → scan left/right
+    3. Drive 3ft → snapshot forward → scan left/right (at 6ft)
+    4. Drive 3ft → snapshot forward → scan left/right (at 9ft)
+    5. Turn 180°, drive 9ft back to origin
+    6. Turn 180° to face the board
 
 Windows:
     - Tournament: YOLO detections + depth labels
@@ -35,13 +33,13 @@ from yolo import YOLODetector
 from motor import Motor
 
 # =============================================================================
-# T-PATTERN EXPLORATION CONSTANTS (all distances in inches)
+# LINEAR EXPLORATION CONSTANTS (all distances in inches)
 # =============================================================================
-T_STEM_DIST_1 = 36        # First leg: 3 feet forward
-T_STEM_DIST_2 = 36        # Second leg: 3 more feet forward (total 6ft to T-junction)
-T_ARM_DIST = 24           # T-arm: 2 feet left/right
-T_RETURN_DIST = 72        # Return: 6 feet back to origin
+STEP_DIST = 36            # Distance per step: 3 feet
+NUM_STEPS = 3             # Number of forward steps
+RETURN_DIST = 108         # Return distance: 9 feet (3 steps × 3ft)
 SCAN_PAUSE = 0.5          # Pause time for snapshot
+
 from claw import Claw
 
 
@@ -238,69 +236,6 @@ class TournamentExploration:
 
         return cans, zones
 
-    # =========================================================================
-    # 3-DIRECTION SCAN (forward, right, left)
-    # =========================================================================
-    def _scan_3dir(self, scan_num):
-        """
-        3-direction scan: forward, right (+90°), left (-90°).
-        Uses large turns to minimize error accumulation.
-        Pattern: scan forward → turn 90° right → scan → turn 180° left → scan → turn 90° right (back)
-        """
-        self.log(f"=== 3-DIR SCAN #{scan_num} ===")
-        start_h = self._get_heading()
-        PAUSE = 0.5
-
-        # Direction labels for logging
-        directions = ["FORWARD", "RIGHT", "LEFT"]
-        turns = [0, 90, -180, 90]  # turn amounts: none, +90, -180 (to left), +90 (back)
-
-        for i, direction in enumerate(directions):
-            if self.abort:
-                return
-
-            # Turn if needed
-            if turns[i] != 0:
-                self.log(f"  Turning {turns[i]:+d}°...")
-                self.motor.turn(turns[i])
-                time.sleep(0.3)
-
-            current_h = self._get_heading()
-            self.log(f"  Scanning {direction} (IMU: {current_h:.0f}°)")
-
-            # Pause and detect
-            time.sleep(PAUSE)
-            cans, zones = self._detect_objects()
-
-            # Log what we see
-            if cans:
-                for c in cans:
-                    self.log(f"    CAN {c['color'].upper()} @ {c['depth_in']:.0f}\" ({c['depth_cm']:.0f}cm) conf={c['confidence']:.2f}")
-            if zones:
-                for z in zones:
-                    self.log(f"    ZONE {z['color'].upper()} @ {z['depth_in']:.0f}\" ({z['depth_cm']:.0f}cm)")
-            if not cans and not zones:
-                self.log(f"    (nothing)")
-
-            # Record objects with world positions
-            for c in cans:
-                self._record_can(c, current_h)
-            for z in zones:
-                self._record_zone(z, current_h)
-
-            # Update map
-            self._update_map()
-            cv2.waitKey(1)
-
-        # Return to forward heading
-        self.log(f"  Returning to forward...")
-        self.motor.turn(90)  # +90 to get back from left (-90) to forward (0)
-        time.sleep(0.3)
-
-        current = self._get_heading()
-        self.log(f"  Final heading: {current:.0f}° (started at {start_h:.0f}°)")
-        self.log(f"=== SCAN #{scan_num} COMPLETE ===")
-
     def _record_can(self, can, robot_heading):
         """
         Record a can with world position (coordinates from start point 0,0).
@@ -359,7 +294,7 @@ class TournamentExploration:
         self.log(f"    ★ RECORDED {color.upper()} zone at ({obj_x:.0f}\", {obj_y:.0f}\")")
 
     # =========================================================================
-    # EXPLORATION (T-PATTERN)
+    # EXPLORATION (LINEAR PATTERN)
     # =========================================================================
     def _snapshot(self, label=""):
         """Take a snapshot: detect objects and record them."""
@@ -388,18 +323,15 @@ class TournamentExploration:
 
     def explore(self):
         """
-        T-PATTERN EXPLORATION:
-        1. Drive 3ft forward, snapshot
-        2. Turn left 90°, snapshot | Turn right 180°, snapshot | Turn left 90°
-        3. Drive 3ft forward, snapshot
-        4. Turn left 90°, snapshot
-        5. Drive 2ft, snapshot | Turn 180°, snapshot | Drive 2ft, snapshot
-        6. Turn 180°, drive 2ft back to T-junction
-        7. Turn left 90° (face origin), drive 6ft to origin
-        8. Turn 180° to prepare for competition
+        LINEAR 3-STOP EXPLORATION:
+        1. Snapshot forward (at origin)
+        2. Drive 3ft → snapshot forward → scan left/right
+        3. Repeat for 3 stops total (at 3ft, 6ft, 9ft)
+        4. Turn 180°, drive 9ft back to origin
+        5. Turn 180° to face the board
         """
         self.log("=" * 50)
-        self.log("T-PATTERN EXPLORATION START")
+        self.log("LINEAR EXPLORATION START")
         self.log("=" * 50)
 
         # Open claw first
@@ -420,111 +352,71 @@ class TournamentExploration:
         self._update_map()
 
         # =====================================================================
-        # STEM OF T: Drive forward along center
+        # INITIAL SNAPSHOT AT ORIGIN
         # =====================================================================
-        self.log("--- STEP 1: Drive 3ft forward ---")
-        self.motor.move(T_STEM_DIST_1)
-        self._update_pos(T_STEM_DIST_1)
-        self._log_pos("After 3ft")
-        self._snapshot("center (3ft)")
-        if self.abort: return
-
-        # Look left and right at first stop
-        self.log("--- STEP 2: Scan left/right ---")
-        self.motor.turn(-90)  # Turn left 90°
-        time.sleep(0.3)
-        self._snapshot("left")
-        if self.abort: return
-
-        self.motor.turn(180)  # Turn right 180° (now facing right)
-        time.sleep(0.3)
-        self._snapshot("right")
-        if self.abort: return
-
-        self.motor.turn(-90)  # Turn left 90° (back to forward)
-        time.sleep(0.3)
-
-        # Continue forward
-        self.log("--- STEP 3: Drive 3ft more to T-junction ---")
-        self.motor.move(T_STEM_DIST_2)
-        self._update_pos(T_STEM_DIST_2)
-        self._log_pos("At T-junction (6ft)")
-        self._snapshot("center (6ft)")
+        self.log("--- Snapshot at origin ---")
+        self._snapshot("origin (0ft)")
         if self.abort: return
 
         # =====================================================================
-        # LEFT ARM OF T
+        # LINEAR FORWARD PATH WITH 3 STOPS
         # =====================================================================
-        self.log("--- STEP 4: Turn left, explore left arm ---")
-        self.motor.turn(-90)  # Turn left 90°
-        time.sleep(0.3)
-        self._snapshot("facing left arm")
-        if self.abort: return
+        for step in range(1, NUM_STEPS + 1):
+            if self.abort: return
 
-        self.log("--- STEP 5: Drive 2ft left ---")
-        self.motor.move(T_ARM_DIST)
-        # Update position (now moving in -X direction)
-        h_rad = math.radians(self._get_heading())
-        self.pos_x += T_ARM_DIST * math.sin(h_rad)
-        self.pos_y += T_ARM_DIST * math.cos(h_rad)
-        self._log_pos("End of left arm")
-        self._snapshot("left arm end")
-        if self.abort: return
+            dist_ft = step * 3
+            self.log(f"--- STEP {step}: Drive to {dist_ft}ft ---")
 
-        # =====================================================================
-        # CROSS TO RIGHT ARM
-        # =====================================================================
-        self.log("--- STEP 6: Turn 180°, look back ---")
-        self.motor.turn(180)
-        time.sleep(0.3)
-        self._snapshot("from left arm looking back")
-        if self.abort: return
+            # Drive forward
+            self.motor.move(STEP_DIST)
+            self._update_pos(STEP_DIST)
+            self._log_pos(f"At {dist_ft}ft")
 
-        self.log("--- STEP 7: Drive 2ft back to T-junction ---")
-        self.motor.move(T_ARM_DIST)
-        h_rad = math.radians(self._get_heading())
-        self.pos_x += T_ARM_DIST * math.sin(h_rad)
-        self.pos_y += T_ARM_DIST * math.cos(h_rad)
-        self._log_pos("Back at T-junction")
-        self._snapshot("T-junction center")
-        if self.abort: return
+            # Snapshot forward
+            self._snapshot(f"forward ({dist_ft}ft)")
+            if self.abort: return
 
-        self.log("--- STEP 8: Continue to right arm ---")
-        self.motor.move(T_ARM_DIST)
-        h_rad = math.radians(self._get_heading())
-        self.pos_x += T_ARM_DIST * math.sin(h_rad)
-        self.pos_y += T_ARM_DIST * math.cos(h_rad)
-        self._log_pos("End of right arm")
-        self._snapshot("right arm end")
-        if self.abort: return
+            # Scan left
+            self.log(f"  Scanning left...")
+            self.motor.turn(-90)
+            time.sleep(0.3)
+            self._snapshot(f"left ({dist_ft}ft)")
+            if self.abort: return
+
+            # Scan right (turn 180° from left = now facing right)
+            self.log(f"  Scanning right...")
+            self.motor.turn(180)
+            time.sleep(0.3)
+            self._snapshot(f"right ({dist_ft}ft)")
+            if self.abort: return
+
+            # Return to forward (turn -90° from right = back to forward)
+            self.log(f"  Returning to forward...")
+            self.motor.turn(-90)
+            time.sleep(0.3)
 
         # =====================================================================
         # RETURN TO ORIGIN
         # =====================================================================
-        self.log("--- STEP 9: Turn 180°, drive back to T-junction ---")
+        self.log("--- Turning 180° to face origin ---")
         self.motor.turn(180)
         time.sleep(0.3)
-        self.motor.move(T_ARM_DIST)
-        h_rad = math.radians(self._get_heading())
-        self.pos_x += T_ARM_DIST * math.sin(h_rad)
-        self.pos_y += T_ARM_DIST * math.cos(h_rad)
-        self._log_pos("Back at T-junction")
         if self.abort: return
 
-        self.log("--- STEP 10: Turn left 90° (face origin) ---")
-        self.motor.turn(-90)  # Now facing back toward origin
-        time.sleep(0.3)
-
-        self.log("--- STEP 11: Drive 6ft to origin ---")
-        self.motor.move(T_RETURN_DIST)
-        self.pos_x = 0.0
-        self.pos_y = 0.0
+        self.log(f"--- Driving {RETURN_DIST}in back to origin ---")
+        self.motor.move(RETURN_DIST)
+        self._update_pos(RETURN_DIST)
         self._log_pos("Back at origin")
         if self.abort: return
 
-        self.log("--- STEP 12: Turn 180° to face forward ---")
+        # =====================================================================
+        # FACE THE BOARD
+        # =====================================================================
+        self.log("--- Turning 180° to face the board ---")
         self.motor.turn(180)
         time.sleep(0.3)
+
+        self._log_pos("FINAL")
 
         # Print results
         self._print_results()
