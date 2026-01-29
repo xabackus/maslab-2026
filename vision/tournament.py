@@ -39,8 +39,8 @@ from motor import Motor
 STEP_DIST = 30            # Distance per step: 2ft 6in
 NUM_STEPS = 3             # Number of forward steps
 RETURN_DIST = 90          # Return distance: 7ft 6in
-SCAN_PAUSE = 0.3          # Pause time for snapshot (reduced for speed)
-TURN_SETTLE = 0.15        # Settle time after turn (reduced for speed)
+SCAN_PAUSE = 0.15         # Pause time for snapshot
+TURN_SETTLE = 0.05        # Settle time after turn
 
 from claw import Claw
 
