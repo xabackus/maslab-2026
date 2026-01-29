@@ -608,7 +608,8 @@ def main():
 
                 # Depth map visualization (LIDAR-style)
                 if depth_frame is not None:
-                    depth_img = np.asanyarray(depth_frame.get_data())
+                    # depth_frame is already a numpy array from get_frames()
+                    depth_img = np.asanyarray(depth_frame)
                     # Normalize to 0-255 for visualization (0-3m range)
                     depth_colormap = cv2.applyColorMap(
                         cv2.convertScaleAbs(depth_img, alpha=0.08),  # Scale for 0-3m
