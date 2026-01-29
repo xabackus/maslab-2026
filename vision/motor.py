@@ -228,87 +228,82 @@ class Motor:
     def turn(self, deg):
         """Turn by degrees. Positive=CCW, negative=CW. Returns actual."""
         if deg == 0: return 0.0
-        print(f"[MOTOR DEBUG] turn({deg:.1f}deg) - Initializing...")
         self._init()
         if self._raven is None:
             raise RuntimeError("Motor initialization failed - Raven is None")
-        print(f"[MOTOR DEBUG] Raven initialized, setting up turn...")
-        
-        # Extended delay before starting turn - critical after servo operations
-        print(f"[MOTOR DEBUG] Waiting for Raven board to stabilize...")
-        time.sleep(0.3)
-        
+
+        time.sleep(0.1)  # Brief stabilization
+
         self._raven.set_motor_encoder(self._L, 0)
         self._raven.set_motor_encoder(self._R, 0)
         cw = deg < 0
         target = abs(deg)
-        print(f"[MOTOR DEBUG] Target: {target:.1f} degrees ({'CW' if cw else 'CCW'})")
-        
+
         # Get initial heading
         last_h = self._heading()
         cum = 0.0
-        
-        # Start motors with initial speed BEFORE entering loop
-        initial_speed = TURN_MIN_SPEED + 5
-        print(f"[MOTOR DEBUG] Starting turn with initial speed: {initial_speed}")
-        if cw:
-            self._raven.set_motor_speed_factor(self._L, initial_speed, reverse=True)
-            self._raven.set_motor_speed_factor(self._R, initial_speed, reverse=True)
-        else:
-            self._raven.set_motor_speed_factor(self._L, initial_speed, reverse=False)
-            self._raven.set_motor_speed_factor(self._R, initial_speed, reverse=False)
-        
-        # Give motors time to start moving
-        print(f"[MOTOR DEBUG] Waiting for motors to start turning...")
-        time.sleep(0.4)
-        
-        loop_count = 0
-        start_time = time.time()
-        max_time = 15.0  # Safety timeout for turns
 
-        while abs(cum) < target - 2:  # Stop closer to target for tighter precision
-            loop_count += 1
+        # Start motors
+        if cw:
+            self._raven.set_motor_speed_factor(self._L, TURN_MAX_SPEED, reverse=True)
+            self._raven.set_motor_speed_factor(self._R, TURN_MAX_SPEED, reverse=True)
+        else:
+            self._raven.set_motor_speed_factor(self._L, TURN_MAX_SPEED, reverse=False)
+            self._raven.set_motor_speed_factor(self._R, TURN_MAX_SPEED, reverse=False)
+
+        time.sleep(0.1)  # Brief motor start
+
+        start_time = time.time()
+        max_time = 10.0
+
+        # Main turn loop - stay at high speed until close to target
+        while abs(cum) < target - 5:
             elapsed = time.time() - start_time
-            
-            # Safety timeout check
             if elapsed > max_time:
-                print(f"[MOTOR DEBUG] Turn TIMEOUT after {elapsed:.1f}s")
                 self._stop()
                 raise RuntimeError(f"Turn timeout after {elapsed:.1f}s")
-            
-            # Debug output every 100 loops
-            if loop_count % 100 == 0:
-                print(f"[MOTOR DEBUG] Turn loop {loop_count}: cum={cum:.1f}/{target:.1f}deg, elapsed={elapsed:.1f}s")
+
             cur = self._heading()
             cum += self._rotation(last_h, cur)
             last_h = cur
+
+            # Only slow down in last 15 degrees
             err = target - abs(cum)
-            spd = max(TURN_MIN_SPEED, min(TURN_MAX_SPEED, err))
+            if err < 15:
+                spd = max(TURN_MIN_SPEED, min(TURN_MAX_SPEED, err * 2.5))
+            else:
+                spd = TURN_MAX_SPEED
+
+            # Encoder balance correction
             lc, rc = abs(self._raven.get_motor_encoder(self._L)), abs(self._raven.get_motor_encoder(self._R))
             cor = max(-5, min(5, (lc - rc) * 0.01))
             ls, rs = max(0, min(100, spd - cor)), max(0, min(100, spd + cor))
+
             if cw:
                 self._raven.set_motor_speed_factor(self._L, ls, reverse=True)
                 self._raven.set_motor_speed_factor(self._R, rs, reverse=True)
             else:
                 self._raven.set_motor_speed_factor(self._L, ls, reverse=False)
                 self._raven.set_motor_speed_factor(self._R, rs, reverse=False)
-            time.sleep(0.01)
+            time.sleep(0.005)
 
         self._stop()
-        time.sleep(0.3)
+        time.sleep(0.1)
         cur = self._heading()
         cum += self._rotation(last_h, cur)
         last_h = cur
 
-        # Fine correction phase - small pulses to hit exact angle
-        CORR_SPEED, TOL, MAX_ATT = 8, 1.0, 5  # Tighter 1° tolerance, more attempts
+        # Fine correction phase - quick pulses to hit exact angle
+        CORR_SPEED, TOL, MAX_ATT = 12, 1.5, 4
         for _ in range(MAX_ATT):
             cur = self._heading()
             cum += self._rotation(last_h, cur)
             last_h = cur
             err = target - abs(cum)
-            if abs(err) <= TOL: break
+            if abs(err) <= TOL:
+                break
+            # Pulse duration based on error size
+            pulse_time = min(0.08, max(0.03, abs(err) * 0.01))
             corr_cw = cw if err > 0 else not cw
             if corr_cw:
                 self._raven.set_motor_speed_factor(self._L, CORR_SPEED, reverse=True)
@@ -316,9 +311,9 @@ class Motor:
             else:
                 self._raven.set_motor_speed_factor(self._L, CORR_SPEED, reverse=False)
                 self._raven.set_motor_speed_factor(self._R, CORR_SPEED, reverse=False)
-            time.sleep(0.05)
+            time.sleep(pulse_time)
             self._stop()
-            time.sleep(0.2)
+            time.sleep(0.08)
 
         cur = self._heading()
         cum += self._rotation(last_h, cur)
@@ -342,20 +337,18 @@ class Motor:
 
         # Record starting heading for IMU-based correction
         start_heading = self._heading()
-        print(f"[MOTOR] Target: {abs(inches):.1f}in ({target:.0f} counts), start heading: {start_heading:.1f}°")
 
-        time.sleep(0.3)
+        time.sleep(0.1)  # Brief stabilization
 
-        # Start motors
-        initial_speed = MOVE_MIN_SPEED + 5
+        # Start motors at higher speed
         if fwd:
-            self._raven.set_motor_speed_factor(self._L, initial_speed, reverse=True)
-            self._raven.set_motor_speed_factor(self._R, initial_speed, reverse=False)
+            self._raven.set_motor_speed_factor(self._L, MOVE_MAX_SPEED, reverse=True)
+            self._raven.set_motor_speed_factor(self._R, MOVE_MAX_SPEED, reverse=False)
         else:
-            self._raven.set_motor_speed_factor(self._L, initial_speed, reverse=False)
-            self._raven.set_motor_speed_factor(self._R, initial_speed, reverse=True)
+            self._raven.set_motor_speed_factor(self._L, MOVE_MAX_SPEED, reverse=False)
+            self._raven.set_motor_speed_factor(self._R, MOVE_MAX_SPEED, reverse=True)
 
-        time.sleep(0.4)
+        time.sleep(0.1)  # Brief motor start
 
         # Check initial encoder reading
         lc_start = abs(self._raven.get_motor_encoder(self._L))
