@@ -600,13 +600,18 @@ class TournamentExploration:
         return color, depth_cm, x_offset
 
     def _angle_to_target(self, target_x, target_y):
-        """Calculate angle to turn toward a target world position."""
+        """Calculate angle to turn toward a target world position.
+
+        Returns negative angle to turn RIGHT (toward +X targets),
+        positive angle to turn LEFT (toward -X targets).
+        This matches motor.turn() convention: positive=CCW=left, negative=CW=right.
+        """
         dx = target_x - self.pos_x
         dy = target_y - self.pos_y
-        target_angle = math.degrees(math.atan2(dx, dy))  # 0° = forward (+Y)
+        target_angle = math.degrees(math.atan2(dx, dy))
         current_heading = self._get_heading()
         turn_angle = self._normalize(target_angle - current_heading)
-        return turn_angle
+        return -turn_angle  # Negate: atan2 convention is opposite of motor.turn()
 
     def _get_encoder_distance_inches(self):
         """Calculate distance driven from encoder counts."""
