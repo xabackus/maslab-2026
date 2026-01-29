@@ -23,13 +23,12 @@ All constants tunable via log.txt
 import cv2
 import time
 import math
-import numpy as np
 from config import (
     FRAME_WIDTH, ANGLE,
-    MOVE_MAX_SPEED, WHEEL_DIAMETER_INCHES, ENCODER_COUNTS_PER_REV, HEADING_KP,
+    WHEEL_DIAMETER_INCHES, ENCODER_COUNTS_PER_REV, HEADING_KP,
     BLIND_SPOT_DEPTH_CM, FAST_APPROACH_THRESHOLD_CM,
     SLOW_APPROACH_SPEED, FAST_APPROACH_SPEED, BLIND_DRIVE_SPEED,
-    LOST_CAN_BLIND_DRIVE_INCHES, BLUE_CROSSING_MARGIN_INCHES, BLUE_SAFETY_DISTANCE_M,
+    LOST_CAN_BLIND_DRIVE_INCHES, BLUE_SAFETY_DISTANCE_M,
     FAST_START_INCHES, SEARCH_FORWARD_INCHES, SEARCH_FORWARD_INCHES_SUBSEQUENT,
     BACKUP_AFTER_GRAB_INCHES, BACKUP_AFTER_DEPOSIT_INCHES,
     CAMERA_TO_FRONT_OFFSET_INCHES,
@@ -115,11 +114,40 @@ class SimpleAutonomous:
         print("[INIT] Ready!")
 
     def log(self, msg, level="INFO"):
-        """Log with timestamp."""
-        timestamp = time.strftime('%H:%M:%S')
+        """Log with timestamp (includes milliseconds like final_test.py)."""
+        timestamp = time.strftime('%H:%M:%S.') + f"{int(time.time() * 1000) % 1000:03d}"
         color = f" [{self.locked_can_color}]" if self.locked_can_color else ""
-        print(f"[{timestamp}] [{level}]{color} {msg}")
+        print(f"  [{timestamp}] [{level}]{color} {msg}")
         self.status = msg
+
+    def log_state(self):
+        """Log current state for debugging."""
+        self.log(f"STATE: cans={self.cans_collected}, color={self.locked_can_color}, "
+                 f"depth={self.locked_can_depth_cm}cm", level="STATE")
+
+    def _log_encoders(self, label=""):
+        """Log current encoder values for debugging."""
+        try:
+            self.motor._init()
+            left = self.motor._raven.get_motor_encoder(self.motor._L)
+            right = self.motor._raven.get_motor_encoder(self.motor._R)
+            left_in = left / COUNTS_PER_INCH
+            right_in = right / COUNTS_PER_INCH
+            self.log(f"ENC[{label}]: L={left}({left_in:.1f}in) R={right}({right_in:.1f}in)")
+            return left, right
+        except Exception as e:
+            self.log(f"ENC[{label}]: Error - {e}", level="WARN")
+            return 0, 0
+
+    def _reset_encoders(self, label=""):
+        """Reset encoders and log."""
+        try:
+            self.motor._init()
+            self.motor._raven.set_motor_encoder(self.motor._L, 0)
+            self.motor._raven.set_motor_encoder(self.motor._R, 0)
+            self.log(f"ENC[{label}]: Reset to 0")
+        except Exception as e:
+            self.log(f"ENC[{label}]: Reset error - {e}", level="WARN")
 
     def frame(self):
         """Get frame with detections."""
@@ -151,24 +179,31 @@ class SimpleAutonomous:
             self.abort = True
 
     # =========================================================================
-    # CLAW OPERATIONS
+    # VOLTAGE RECOVERY - Consistent pattern for all claw operations
     # =========================================================================
 
-    def _safe_claw_open(self):
-        """Open claw with voltage recovery."""
+    def _voltage_recovery_before_claw(self):
+        """Standard recovery before claw operation."""
         self.motor.stop()
-        time.sleep(0.5)
+        time.sleep(0.5)  # Let motors fully stop and voltage stabilize
+
+    def _voltage_recovery_after_claw(self):
+        """Standard recovery after claw operation."""
+        time.sleep(0.8)  # Extended delay for power supply stabilization
+        self.motor._raven = None  # Force motor reinitialization
+        time.sleep(0.3)  # Let reinitialization settle
+
+    def _safe_claw_open(self):
+        """Open claw with full voltage recovery."""
+        self._voltage_recovery_before_claw()
         self.claw.open()
-        time.sleep(0.8)
-        self.motor._raven = None
+        self._voltage_recovery_after_claw()
 
     def _safe_claw_close(self):
-        """Close claw with voltage recovery."""
-        self.motor.stop()
-        time.sleep(0.5)
+        """Close claw with full voltage recovery."""
+        self._voltage_recovery_before_claw()
         self.claw.close()
-        time.sleep(0.8)
-        self.motor._raven = None
+        self._voltage_recovery_after_claw()
 
     # =========================================================================
     # PHASE 1: SURVEY
@@ -194,7 +229,10 @@ class SimpleAutonomous:
                 break
 
             if turn_deg != 0:
-                self.motor.turn(turn_deg)
+                try:
+                    self.motor.turn(turn_deg)
+                except Exception as e:
+                    self.log(f"SURVEY: Turn error: {e}", level="ERROR")
                 time.sleep(0.2)
 
             img, dets, blues = self.frame()
@@ -266,10 +304,13 @@ class SimpleAutonomous:
         target = min(candidates, key=lambda c: c['depth_cm'])
         direction = target['direction']
 
-        if direction == 'right':
-            self.motor.turn(20)
-        elif direction == 'left':
-            self.motor.turn(-20)
+        try:
+            if direction == 'right':
+                self.motor.turn(20)
+            elif direction == 'left':
+                self.motor.turn(-20)
+        except Exception as e:
+            self.log(f"TURN: Error: {e}", level="ERROR")
         time.sleep(0.2)
 
         if target_type == 'can':
@@ -313,7 +354,11 @@ class SimpleAutonomous:
 
             turn_deg = -x_offset * 0.05
             turn_deg = max(-15, min(15, turn_deg))
-            self.motor.turn(turn_deg)
+            try:
+                self.motor.turn(turn_deg)
+            except Exception as e:
+                self.log(f"ALIGN: Turn error: {e}", level="ERROR")
+                return None
             time.sleep(0.15)
 
         return None
@@ -396,20 +441,39 @@ class SimpleAutonomous:
     # =========================================================================
 
     def _blind_drive(self, distance_inches):
-        """Drive forward using encoders only."""
-        self.log(f"BLIND: {distance_inches:.2f}in...", level="BLIND")
+        """
+        Drive forward using encoders only.
+        Includes stuck detection and speed boost recovery.
+        """
+        self.log(f"BLIND: {distance_inches:.2f}in at speed {BLIND_DRIVE_SPEED}...", level="BLIND")
 
         target_counts = distance_inches * COUNTS_PER_INCH
+
+        # Timeout and stuck detection config (from final_test.py)
+        TIMEOUT_SEC = 5.0           # Hard timeout
+        STARTUP_GRACE_SEC = 0.5     # Let voltage recover before checking stuck
+        STUCK_THRESHOLD_SEC = 0.3   # No movement for this long = stuck
+
         self.motor._init()
         self.motor._raven.set_motor_encoder(self.motor._L, 0)
         self.motor._raven.set_motor_encoder(self.motor._R, 0)
 
         start_time = time.time()
-        speed = BLIND_DRIVE_SPEED
+        last_progress_time = start_time
+        last_counts = 0
+        current_speed = BLIND_DRIVE_SPEED
 
         while True:
-            if self.abort or time.time() - start_time > 5.0:
+            if self.abort:
                 self.motor.stop()
+                return False
+
+            elapsed = time.time() - start_time
+
+            # Hard timeout
+            if elapsed > TIMEOUT_SEC:
+                self.motor.stop()
+                self.log(f"BLIND: TIMEOUT after {elapsed:.1f}s", level="WARN")
                 return False
 
             left = abs(self.motor._raven.get_motor_encoder(self.motor._L))
@@ -419,16 +483,38 @@ class SimpleAutonomous:
             if avg >= target_counts:
                 break
 
+            # Stuck detection (after startup grace period)
+            if elapsed > STARTUP_GRACE_SEC:
+                if avg > last_counts + 10:
+                    # Making progress
+                    last_progress_time = time.time()
+                    last_counts = avg
+                elif time.time() - last_progress_time > STUCK_THRESHOLD_SEC:
+                    # Stuck - try higher speed
+                    if current_speed < 30:
+                        current_speed = min(current_speed + 10, 30)
+                        self.log(f"BLIND: Stuck! Boosting to {current_speed}", level="WARN")
+                        last_progress_time = time.time()
+                    else:
+                        self.motor.stop()
+                        actual_in = avg / COUNTS_PER_INCH
+                        self.log(f"BLIND: STUCK at {actual_in:.1f}in - giving up", level="WARN")
+                        return False
+
+            # Heading correction
             diff = right - left
             correction = diff * HEADING_KP
             correction = max(-5, min(5, correction))
 
-            self.motor._raven.set_motor_speed_factor(self.motor._L, speed + correction, reverse=True)
-            self.motor._raven.set_motor_speed_factor(self.motor._R, speed - correction, reverse=False)
+            self.motor._raven.set_motor_speed_factor(self.motor._L, current_speed + correction, reverse=True)
+            self.motor._raven.set_motor_speed_factor(self.motor._R, current_speed - correction, reverse=False)
             time.sleep(0.01)
 
         self.motor.stop()
-        self.log(f"BLIND: Complete", level="BLIND")
+
+        # Final report
+        actual_in = avg / COUNTS_PER_INCH
+        self.log(f"BLIND: Complete {actual_in:.2f}in in {elapsed:.1f}s", level="BLIND")
         return True
 
     # =========================================================================
@@ -466,7 +552,12 @@ class SimpleAutonomous:
     def _backup(self, distance_inches):
         """Back up specified distance."""
         self.log(f"BACKUP: {distance_inches}in...", level="BACKUP")
-        self.motor.move(-distance_inches)
+        self._reset_encoders("BACKUP")
+        try:
+            self.motor.move(-distance_inches)
+        except Exception as e:
+            self.log(f"BACKUP: Error: {e}", level="ERROR")
+        self._log_encoders("BACKUP_END")
         time.sleep(0.2)
 
     # =========================================================================
@@ -480,7 +571,12 @@ class SimpleAutonomous:
 
         self.log(f"NAVIGATE: Looking for {color}_zone...", level="ZONE")
 
-        self.motor.turn(180)
+        self._reset_encoders("NAV_TURN")
+        try:
+            self.motor.turn(180)
+        except Exception as e:
+            self.log(f"NAVIGATE: Turn error: {e}", level="ERROR")
+        self._log_encoders("NAV_TURN_END")
         time.sleep(0.3)
 
         survey = self._survey()
@@ -569,7 +665,12 @@ class SimpleAutonomous:
         self.log("DEPOSIT: Releasing...", level="DEPOSIT")
         self._safe_claw_open()
         time.sleep(0.3)
-        self.motor.move(-BACKUP_AFTER_DEPOSIT_INCHES)
+        self._reset_encoders("DEPOSIT_BACKUP")
+        try:
+            self.motor.move(-BACKUP_AFTER_DEPOSIT_INCHES)
+        except Exception as e:
+            self.log(f"DEPOSIT: Backup error: {e}", level="ERROR")
+        self._log_encoders("DEPOSIT_BACKUP_END")
         self.cans_collected = 0
         self.log("DEPOSIT: Complete", level="DEPOSIT")
 
@@ -587,12 +688,18 @@ class SimpleAutonomous:
             if blues:
                 for b in blues:
                     if b.depth_m > 0 and b.depth_m < (FAST_START_INCHES / 39.37 + 0.1):
+                        self.log(f"SEARCH: Blue at {b.depth_m*100:.0f}cm - skip burst!", level="WARN")
                         burst_safe = False
                         break
 
             if burst_safe:
                 self.log(f"SEARCH: Fast burst {FAST_START_INCHES}in", level="SEARCH")
-                self.motor.move(FAST_START_INCHES)
+                self._reset_encoders("FAST_START")
+                try:
+                    self.motor.move(FAST_START_INCHES)
+                except Exception as e:
+                    self.log(f"SEARCH: Fast burst error: {e}", level="ERROR")
+                self._log_encoders("FAST_END")
                 time.sleep(0.2)
 
         survey = self._survey(target_color=target_color)
@@ -608,7 +715,12 @@ class SimpleAutonomous:
                 return None
 
             self.log(f"SEARCH: Move forward {forward_dist}in (attempt {attempt+1})", level="SEARCH")
-            self.motor.move(forward_dist)
+            self._reset_encoders(f"SEARCH_FWD_{attempt}")
+            try:
+                self.motor.move(forward_dist)
+            except Exception as e:
+                self.log(f"SEARCH: Move error: {e}", level="ERROR")
+            self._log_encoders(f"SEARCH_FWD_{attempt}_END")
             time.sleep(0.2)
 
             survey = self._survey(target_color=target_color)
@@ -707,7 +819,13 @@ class SimpleAutonomous:
             self.log(f"Run #{run_number} complete. Total: {total_deposited}", level="INFO")
 
             # Turn for next
-            self.motor.turn(180)
+            self.log("Turning 180° for next run...", level="INFO")
+            self._reset_encoders("NEXT_TURN")
+            try:
+                self.motor.turn(180)
+            except Exception as e:
+                self.log(f"Turn error: {e}", level="ERROR")
+            self._log_encoders("NEXT_TURN_END")
             time.sleep(0.3)
 
             run_number += 1
