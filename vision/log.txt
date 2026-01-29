@@ -71,23 +71,25 @@ BLUE_V_MIN = 100
 BLUE_V_MAX = 255
 BLUE_MIN_AREA = 300                 # Min pixels to count as blue tape
 BLUE_MIN_ELONGATION = 3.0           # Min width/height ratio (tape is thin)
-BLUE_SAFETY_DISTANCE_M = 0.2      # Stop if blue closer than 30cm
+BLUE_SAFETY_DISTANCE_M = 0.3        # Stop if blue closer than 30cm
 BLUE_CROSSING_MARGIN_INCHES = 12.0  # Can cross blue by 12in when chasing can
 
 # =============================================================================
 # SEARCH AND SURVEY
 # =============================================================================
 FAST_START_INCHES = 30         # Initial forward burst before first survey
-SEARCH_FORWARD_INCHES = 15.0   # Move forward if no can found in survey
-SURVEY_ANGLE_DEG = 15          # Survey: look ±15° left/right
+SEARCH_FORWARD_INCHES = 15.0   # Move forward if no can found (first run)
+SEARCH_FORWARD_INCHES_SUBSEQUENT = 6.0  # Smaller search distance for run 2+
+SURVEY_ANGLE_DEG = 20          # Survey: look ±20° left/right
+SEARCH_TIMEOUT_SEC = 30        # Give up searching after this many seconds
 MAX_CANS_TO_COLLECT = 3        # Stack up to 3 cans before depositing
 
 # =============================================================================
 # BACKUP DISTANCES
 # =============================================================================
-BACKUP_AFTER_GRAB_INCHES = 10.0    # Back up after grabbing (for stacking)
+BACKUP_AFTER_GRAB_INCHES = 15.0    # Back up after grabbing (for stacking)
 BACKUP_AFTER_DEPOSIT_INCHES = 6.0  # Back up after depositing in zone
-STACK_BACKUP_INCHES = 10.0         # Back up before searching for next can
+STACK_BACKUP_INCHES = 15.0         # Back up before searching for next can
 
 # =============================================================================
 # DETECTION THRESHOLDS
