@@ -635,165 +635,126 @@ class TournamentExploration:
 
         Returns (success, color, final_depth_cm) when can reaches blind spot.
 
-        Uses fast single-frame detection, proper steering sign, and
-        center verification before blind drive.
+        Uses STOP-TURN-DRIVE approach that's robust to low camera framerate:
+        1. Stop and detect
+        2. Turn to center the can
+        3. Drive straight for a short distance
+        4. Repeat until close enough for blind drive
         """
         if target_color:
             self.log(f"Starting visual approach to {target_color.upper()} can...")
         else:
             self.log("Starting visual approach...")
 
-        # Reset encoders for drift correction during approach
-        self.motor._init()
-        self.motor._raven.set_motor_encoder(self.motor._L, 0)
-        self.motor._raven.set_motor_encoder(self.motor._R, 0)
-
-        lost_frames = 0
-        max_lost = 5
         last_depth_cm = 999
-        last_x_offset = 0  # Track last known x position for centering before blind drive
-        last_color = target_color  # Start with target color
-        loop_count = 0
+        last_x_offset = 0
+        last_color = target_color
         start_time = time.time()
-        MAX_APPROACH_TIME = 15  # seconds
+        MAX_APPROACH_TIME = 20  # seconds
+        lost_count = 0
+        max_lost = 3
 
-        # Steering constants (matched to final_test.py)
-        APPROACH_STEERING_KP = 0.10
-        APPROACH_MAX_STEERING = 8
-        ENCODER_KP = 0.01
-        MAX_ENCODER_COR = 3
+        # Approach parameters
+        CENTER_TOLERANCE_PX = 50  # Acceptable centering (pixels from center)
+        DRIVE_CHUNK_INCHES = 6    # Drive this far between corrections
 
         while not self.abort:
-            loop_count += 1
-
             # Timeout check
             if time.time() - start_time > MAX_APPROACH_TIME:
                 self.motor.stop()
-                self._update_pos_from_encoders()
                 self.log(f"  Approach TIMEOUT after {MAX_APPROACH_TIME}s - aborting")
                 return False, None, 0
 
-            # FAST single-frame detection - FILTERED by target color if specified
+            # STEP 1: STOP and DETECT
+            self.motor.stop()
             color, depth_cm, x_offset = self._fast_detect(target_color)
 
             if depth_cm is None:
-                lost_frames += 1
-                self.motor.stop()  # STOP immediately when can lost!
-
-                # If we were reasonably close, do blind drive to try to reach it
-                # Camera blind spot is ~35cm, but detection can fail earlier
-                if last_depth_cm <= 55:  # Within ~22 inches - close enough to try blind drive
-                    self._update_pos_from_encoders()
-                    # Turn to center on last known position before blind drive
-                    if abs(last_x_offset) > BLIND_CENTER_TOLERANCE:
-                        turn_to_center = (last_x_offset / (FRAME_WIDTH / 2)) * 30  # Convert pixels to degrees
+                lost_count += 1
+                # If we were close enough, attempt blind drive
+                if last_depth_cm <= 80:
+                    # Turn to center based on last known position
+                    if abs(last_x_offset) > CENTER_TOLERANCE_PX:
+                        turn_to_center = (last_x_offset / (FRAME_WIDTH / 2)) * 30
                         self.log(f"  Can lost at {last_depth_cm:.0f}cm, x={last_x_offset:+d}px - centering {turn_to_center:.1f}° before blind drive")
                         self.motor.turn(turn_to_center)
                     else:
                         self.log(f"  Can lost at {last_depth_cm:.0f}cm - attempting blind drive")
                     return True, last_color, last_depth_cm
 
-                # Lost farther away - give a few frames to re-acquire
-                if lost_frames >= max_lost:
-                    self._update_pos_from_encoders()
-                    # FIX: If we were within 80cm when lost, still attempt blind drive
-                    # rather than completely aborting. 59cm is close enough to try!
-                    if last_depth_cm <= 80:
-                        # Turn to center on last known position before blind drive
-                        if abs(last_x_offset) > BLIND_CENTER_TOLERANCE:
-                            turn_to_center = (last_x_offset / (FRAME_WIDTH / 2)) * 30  # Convert pixels to degrees
-                            self.log(f"  Can lost at {last_depth_cm:.0f}cm, x={last_x_offset:+d}px - centering {turn_to_center:.1f}° before blind drive")
-                            self.motor.turn(turn_to_center)
-                        else:
-                            self.log(f"  Can lost at {last_depth_cm:.0f}cm after {max_lost} frames - attempting blind drive anyway")
-                        return True, last_color, last_depth_cm
-                    else:
-                        self.log(f"  Can lost at {last_depth_cm:.0f}cm after {max_lost} frames - too far, aborting")
-                        return False, None, 0
+                if lost_count >= max_lost:
+                    self.log(f"  Can lost {max_lost} times - aborting approach")
+                    return False, None, 0
 
-                self.log(f"  Can lost at {last_depth_cm:.0f}cm, waiting to re-acquire ({lost_frames}/{max_lost})...")
-                time.sleep(0.05)
-                continue
-
-            lost_frames = 0
-            last_depth_cm = depth_cm
-            last_x_offset = x_offset  # Track for centering if we lose the can
-            last_color = color
-
-            # Check if at blind spot threshold
-            if depth_cm <= BLIND_SPOT_DEPTH_CM:
-                # STOP and CENTER before going blind!
-                self.motor.stop()
-                self.log(f"  At blind spot ({depth_cm:.0f}cm) - CENTERING before blind drive...")
-
-                # Centering loop - keep adjusting until centered
-                center_attempts = 0
-                while abs(x_offset) > BLIND_CENTER_TOLERANCE and center_attempts < 50:
-                    center_attempts += 1
-
-                    # Turn toward the can (small increments)
-                    turn_amount = -x_offset * 0.03  # Small gain for fine adjustment
-                    turn_amount = max(-8, min(8, turn_amount))  # Limit turn size
-
-                    if abs(turn_amount) < 1:
-                        turn_amount = 1 if x_offset < 0 else -1  # Minimum turn
-
-                    self.log(f"    Centering: x={x_offset:+d}px, turn {turn_amount:.1f}deg")
-                    self.motor.turn(turn_amount)
+                self.log(f"  Can not detected, searching... ({lost_count}/{max_lost})")
+                # Small survey to try to find it
+                self.motor.turn(15)
+                time.sleep(0.1)
+                color, depth_cm, x_offset = self._fast_detect(target_color)
+                if depth_cm is None:
+                    self.motor.turn(-30)
                     time.sleep(0.1)
-
-                    # Re-detect after turn (same target color)
                     color, depth_cm, x_offset = self._fast_detect(target_color)
                     if depth_cm is None:
-                        # Lost can during centering - it's in the claw zone!
-                        self._update_pos_from_encoders()
-                        self.log(f"    Can disappeared during centering - IN BLIND ZONE")
-                        return True, last_color, last_depth_cm
+                        self.motor.turn(15)  # Return to center
+                        continue
 
-                    last_color = color
+            # Found it!
+            lost_count = 0
+            last_depth_cm = depth_cm
+            last_x_offset = x_offset
+            last_color = color
+
+            self.log(f"  {depth_cm:.0f}cm x={x_offset:+d}px")
+
+            # Check if close enough for blind drive
+            if depth_cm <= BLIND_SPOT_DEPTH_CM + 10:  # Add margin
+                # Final centering before blind drive
+                if abs(x_offset) > CENTER_TOLERANCE_PX:
+                    turn_to_center = (x_offset / (FRAME_WIDTH / 2)) * 30
+                    turn_to_center = max(-25, min(25, turn_to_center))
+                    self.log(f"  Close enough ({depth_cm:.0f}cm) - final centering {turn_to_center:.1f}°")
+                    self.motor.turn(turn_to_center)
+
+                    # Verify centering
+                    color, depth_cm, x_offset = self._fast_detect(target_color)
+                    if depth_cm is not None:
+                        last_depth_cm = depth_cm
+                        last_x_offset = x_offset
+                        last_color = color
+                        self.log(f"  After centering: {depth_cm:.0f}cm x={x_offset:+d}px")
+
+                self.log(f"  CENTERED - ready for blind drive")
+                return True, last_color, last_depth_cm
+
+            # STEP 2: TURN TO CENTER the can
+            if abs(x_offset) > CENTER_TOLERANCE_PX:
+                # Convert pixel offset to turn angle
+                # ~60° FOV total, so 30° per half-width
+                turn_angle = (x_offset / (FRAME_WIDTH / 2)) * 30
+                turn_angle = max(-30, min(30, turn_angle))  # Limit turn
+
+                self.log(f"  Centering: turn {turn_angle:.1f}°")
+                self.motor.turn(turn_angle)
+                time.sleep(0.05)
+
+                # Re-detect to verify centering
+                color, depth_cm, x_offset = self._fast_detect(target_color)
+                if depth_cm is not None:
                     last_depth_cm = depth_cm
+                    last_x_offset = x_offset
+                    last_color = color
 
-                # Now we're centered - proceed to blind drive
-                self._update_pos_from_encoders()
-                self.log(f"  CENTERED ({x_offset:+d}px) - BLIND DRIVE")
-                return True, color, depth_cm
+            # STEP 3: DRIVE STRAIGHT toward the can
+            # Calculate safe drive distance (don't overshoot)
+            horiz_cm = depth_cm * math.cos(math.radians(ANGLE)) if depth_cm else last_depth_cm
+            horiz_in = horiz_cm / 2.54
+            safe_drive = min(DRIVE_CHUNK_INCHES, max(2, horiz_in - 15))  # Leave 15" margin
 
-            # Visual steering: NEGATIVE sign (if can is right, x_offset > 0, steer right = slow right wheel)
-            steering = -x_offset * APPROACH_STEERING_KP
-            steering = max(-APPROACH_MAX_STEERING, min(APPROACH_MAX_STEERING, steering))
-
-            # Encoder correction for drift
-            left_counts = abs(self.motor._raven.get_motor_encoder(self.motor._L))
-            right_counts = abs(self.motor._raven.get_motor_encoder(self.motor._R))
-            encoder_diff = right_counts - left_counts
-            encoder_cor = encoder_diff * ENCODER_KP
-            encoder_cor = max(-MAX_ENCODER_COR, min(MAX_ENCODER_COR, encoder_cor))
-
-            # Speed based on distance
-            if depth_cm > 60:
-                speed = 35
-            elif depth_cm > 45:
-                speed = 25
-            else:
-                speed = 18
-
-            # Apply speeds directly (like final_test.py)
-            left_speed = speed + encoder_cor - steering
-            right_speed = speed - encoder_cor + steering
-            left_speed = max(0, min(100, left_speed))
-            right_speed = max(0, min(100, right_speed))
-
-            self.motor._raven.set_motor_speed_factor(self.motor._L, left_speed, reverse=True)
-            self.motor._raven.set_motor_speed_factor(self.motor._R, right_speed, reverse=False)
-
-            # Log every 10 loops
-            if loop_count % 10 == 0:
-                self.log(f"  {depth_cm:.0f}cm x={x_offset:+d} L={left_speed:.0f} R={right_speed:.0f}")
-
-            time.sleep(0.02)
+            self.log(f"  Driving {safe_drive:.1f}\" straight")
+            self.motor.move(safe_drive)
 
         self.motor.stop()
-        self._update_pos_from_encoders()
         return False, None, 0
 
     def _blind_grab(self, last_depth_cm=None):
