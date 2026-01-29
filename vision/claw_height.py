@@ -33,7 +33,7 @@ STEP_DELAY = 0.002
 
 # --- CALIBRATION ---
 TOTAL_TRAVEL_CM = 7.6          # Measured full travel distance
-STEPS_PER_CM = None            # SET THIS AFTER CALIBRATION (e.g., 250)
+STEPS_PER_CM = 186.8           # CALIBRATED: 1420 steps / 7.6cm
 
 # --- SAFETY ---
 MIN_MARGIN_CM = 0.5            # Stop this far from bottom
