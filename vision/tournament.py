@@ -137,7 +137,7 @@ class TournamentExploration:
     # =========================================================================
     # DETECTION - Get what camera sees right now
     # =========================================================================
-    def _detect_objects(self):
+    def _detect_objects(self, show_feed=True):
         """
         Take multiple frames and return detected cans and zones.
         Returns: (cans, zones) where each is list of dicts with color, depth, x_offset
@@ -147,11 +147,21 @@ class TournamentExploration:
 
         # Take 3 frames for stability
         for _ in range(3):
-            img, _ = self.cam.get_frames()
+            img, depth_frame = self.cam.get_frames()
             if img is None:
                 continue
 
             dets = self.yolo.detect(img, self.cam.get_depth_at_box)
+
+            # Show real-time YOLO feed
+            if show_feed:
+                disp = self.yolo.draw(img.copy())
+                # Add position/heading overlay
+                h = self._get_heading()
+                cv2.putText(disp, f"Pos: ({self.pos_x:.0f}\", {self.pos_y:.0f}\") H: {h:.0f}deg",
+                           (10, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
+                cv2.imshow('Camera', disp)
+                cv2.waitKey(1)
 
             for d in dets:
                 if d.depth_m <= 0:
@@ -186,29 +196,34 @@ class TournamentExploration:
         return cans, zones
 
     # =========================================================================
-    # 360° SCAN
+    # 3-DIRECTION SCAN (forward, right, left)
     # =========================================================================
-    def _scan_360(self, scan_num):
+    def _scan_3dir(self, scan_num):
         """
-        Slow 360° scan: turn 30° → scan → repeat 12 times.
+        3-direction scan: forward, right (+90°), left (-90°).
+        Uses large turns to minimize error accumulation.
+        Pattern: scan forward → turn 90° right → scan → turn 180° left → scan → turn 90° right (back)
         """
-        self.log(f"=== 360° SCAN #{scan_num} ===")
-
+        self.log(f"=== 3-DIR SCAN #{scan_num} ===")
         start_h = self._get_heading()
-        STEP = 30  # degrees per step
-        PAUSE = 0.5  # time to pause and detect at each angle
+        PAUSE = 0.5
 
-        for i in range(12):  # 12 x 30° = 360°
+        # Direction labels for logging
+        directions = ["FORWARD", "RIGHT", "LEFT"]
+        turns = [0, 90, -180, 90]  # turn amounts: none, +90, -180 (to left), +90 (back)
+
+        for i, direction in enumerate(directions):
             if self.abort:
                 return
 
-            # TURN first, then scan
-            self.log(f"  Turning {STEP}°...")
-            self.motor.turn(STEP)
-            time.sleep(0.3)
+            # Turn if needed
+            if turns[i] != 0:
+                self.log(f"  Turning {turns[i]:+d}°...")
+                self.motor.turn(turns[i])
+                time.sleep(0.3)
 
             current_h = self._get_heading()
-            self.log(f"  Scanning at {(i+1)*STEP}° (IMU: {current_h:.0f}°)")
+            self.log(f"  Scanning {direction} (IMU: {current_h:.0f}°)")
 
             # Pause and detect
             time.sleep(PAUSE)
@@ -230,14 +245,17 @@ class TournamentExploration:
             for z in zones:
                 self._record_zone(z, current_h)
 
-            # Update map after each scan
+            # Update map
             self._update_map()
             cv2.waitKey(1)
 
-        # Should be back near start heading after 360°
+        # Return to forward heading
+        self.log(f"  Returning to forward...")
+        self.motor.turn(90)  # +90 to get back from left (-90) to forward (0)
+        time.sleep(0.3)
+
         current = self._get_heading()
         self.log(f"  Final heading: {current:.0f}° (started at {start_h:.0f}°)")
-
         self.log(f"=== SCAN #{scan_num} COMPLETE ===")
 
     def _record_can(self, can, robot_heading):
@@ -303,7 +321,7 @@ class TournamentExploration:
     def explore(self):
         """
         Main exploration:
-        1. Move 2ft + 360° scan (x3)
+        1. Move 2ft + 3-dir scan (forward/right/left) x3
         2. Turn 180° + drive 6ft back
         """
         self.log("=" * 50)
@@ -323,6 +341,7 @@ class TournamentExploration:
         self._init_imu()
         self._init_map()
         cv2.namedWindow('Map')
+        cv2.namedWindow('Camera')
         self._log_pos("START")
         self._update_map()
 
@@ -338,13 +357,14 @@ class TournamentExploration:
             self.motor.move(STEP_DIST)
             self._update_pos(STEP_DIST)
             self._log_pos(f"After move {step+1}")
+            self._update_map()
             time.sleep(0.3)
 
             if self.abort:
                 return
 
-            # 360° scan
-            self._scan_360(step + 1)
+            # 3-direction scan (forward, right, left)
+            self._scan_3dir(step + 1)
             time.sleep(0.3)
 
         if self.abort:
@@ -356,7 +376,10 @@ class TournamentExploration:
         time.sleep(0.3)
 
         self.motor.move(72)  # 6 feet
-        self._update_pos(72)
+        # Position update: we turned 180° so moving forward = going back toward origin
+        # After 72" back, we should be near (0, 0)
+        self.pos_x = 0.0
+        self.pos_y = 0.0
         self._log_pos("Back at start")
 
         self.motor.turn(180)  # Face forward
