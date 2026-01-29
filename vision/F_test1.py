@@ -1125,19 +1125,59 @@ class FinalAutonomous:
         return False
 
     # =========================================================================
+    # FAST BURST - Called ONCE before priority search (not inside _phase_search)
+    # =========================================================================
+
+    def _fast_burst(self):
+        """
+        Fast burst forward at start of run. Called ONCE before priority search.
+
+        This is separated from _phase_search() to avoid multiple bursts when
+        doing priority color search (e.g., green → red → any).
+        """
+        self.log("=" * 50, level="SEARCH")
+        self.log("FAST BURST: Checking for obstacles...", level="SEARCH")
+
+        img, dets, blues = self.frame()
+        burst_safe = True
+
+        if blues:
+            for b in blues:
+                if b.depth_m > 0 and b.depth_m < (FAST_START_INCHES / 39.37 + 0.1):
+                    self.log(f"FAST BURST: Blue at {b.depth_m*100:.0f}cm - skipping!", level="WARN")
+                    burst_safe = False
+                    break
+
+        if burst_safe:
+            self.log(f"FAST BURST: Driving {FAST_START_INCHES}in forward...", level="SEARCH")
+            self._reset_encoders("FAST_START")
+            try:
+                self.motor.move(FAST_START_INCHES)
+            except Exception as e:
+                self.log(f"FAST BURST: Error: {e}", level="ERROR")
+            self._log_encoders("FAST_END")
+            time.sleep(0.2)
+        else:
+            self.log("FAST BURST: Skipped (blue too close)", level="SEARCH")
+
+        self.log("=" * 50, level="SEARCH")
+
+    # =========================================================================
     # PHASE FUNCTIONS - Each phase is a separate function for testing
     # =========================================================================
 
     def _phase_search(self, run_number, target_color=None):
         """
-        PHASE 1: SEARCH - Find a can
+        PHASE 1: SEARCH - Find a can (NO fast burst - that's done separately!)
 
         Flow:
-          Run #1: Fast burst → Survey
-          Run 2+: Survey with smaller forward movements (6in instead of 15in)
+          Survey left/right → forward movements if needed
+
+        NOTE: Fast burst is now called ONCE before priority search loop,
+              not inside this function. See _fast_burst().
 
         Args:
-            run_number: Which run this is (1 = first, uses fast burst)
+            run_number: Which run this is (1 = first, uses larger forward distance)
             target_color: Prefer cans of this color (for stacking)
 
         Returns:
@@ -1155,31 +1195,7 @@ class FinalAutonomous:
         else:
             forward_distance = SEARCH_FORWARD_INCHES_SUBSEQUENT
 
-        if run_number == 1:
-            # First run: Fast burst forward (with blue safety check)
-            self.log("SEARCH: Checking for obstacles before fast burst...", level="SEARCH")
-            img, dets, blues = self.frame()
-
-            # Check if blue boundary is too close
-            burst_safe = True
-            if blues:
-                for b in blues:
-                    if b.depth_m > 0 and b.depth_m < (FAST_START_INCHES / 39.37 + 0.1):  # +0.1m margin
-                        self.log(f"SEARCH: Blue boundary at {b.depth_m*100:.0f}cm - skipping fast burst!", level="WARN")
-                        burst_safe = False
-                        break
-
-            if burst_safe:
-                self.log(f"SEARCH: Fast burst {FAST_START_INCHES}in...", level="SEARCH")
-                self._reset_encoders("FAST_START")
-                try:
-                    self.motor.move(FAST_START_INCHES)
-                except Exception as e:
-                    self.log(f"SEARCH: Fast burst error: {e}", level="ERROR")
-                self._log_encoders("FAST_END")
-                time.sleep(0.2)
-            else:
-                self.log("SEARCH: Skipped fast burst due to obstacle", level="SEARCH")
+        # NOTE: Fast burst removed from here! Now called once before priority loop.
 
         # Search strategy:
         # 1. Survey left/right (no forward movement)
@@ -1538,6 +1554,10 @@ class FinalAutonomous:
             self.cans_collected = 0
             self.locked_can_color = None
 
+            # FAST BURST - only on run 1, ONCE before searching
+            if run_number == 1:
+                self._fast_burst()
+
             # =====================================================
             # CAN 1: SEARCH → APPROACH → GRAB → BACKUP → LIFT
             # =====================================================
@@ -1738,6 +1758,10 @@ class FinalAutonomous:
             self.cans_collected = 0
             self.locked_can_color = None
 
+            # FAST BURST - only on run 1, ONCE before any priority searches
+            if run_number == 1:
+                self._fast_burst()
+
             # =====================================================
             # STEP 1: SEARCH - Find a can (with color priority)
             # =====================================================
@@ -1931,6 +1955,9 @@ class FinalAutonomous:
 
         stacking_success = False
         stack_color = None
+
+        # FAST BURST - once at the start of competition
+        self._fast_burst()
 
         # ----- CAN 1: Search → Approach → Grab → Backup → Lift UP -----
         self.log("\n" + "=" * 50, level="STACK")
@@ -2536,62 +2563,87 @@ class FinalAutonomous:
         CH5 provides 12V to Adafruit HAT, stepper1 (M1/M2) controls the motor.
 
         Lead screw calibration: 0.8cm per revolution, 200 steps per revolution
-        To lift 7cm: (7.0 / 0.8) * 200 = 1750 steps (Gemini default)
+        Default: 7cm lift (Gemini recommendation)
 
         Keys:
-            U - Lift UP (run test_steps at test_delay)
-            D - Lift DOWN (run test_steps at test_delay)
-            +/= - Increase steps by 100
-            -/_ - Decrease steps by 100
-            ]/} - Increase delay (slower)
-            [/{ - Decrease delay (faster)
+            U - Lift UP (full movement)
+            D - Lift DOWN (full movement)
+            W/S - Increase/Decrease lift distance by 0.5cm
+            A/Z - Increase/Decrease lift distance by 1.0cm
+            +/= - Increase delay (slower, more torque)
+            -/_ - Decrease delay (faster, less torque)
             1 - Single step UP
             2 - Single step DOWN
-            S - Release stepper (stop holding)
+            P - Release stepper (stop holding)
             R - Reset lift state (mark as down)
             Q - Quit test
         """
         from config import (LIFT_STEPS, LIFT_STEP_DELAY, LIFT_DISTANCE_CM,
-                           LEAD_SCREW_CM_PER_REV, STEPPER_STEPS_PER_REV)
+                           LEAD_SCREW_CM_PER_REV, STEPPER_STEPS_PER_REV,
+                           LIFT_START_HEIGHT_CM, LIFT_CAN_HEIGHT_CM)
         from adafruit_motor import stepper
 
-        print("\n" + "="*60)
-        print("=== LIFT STEPPER CALIBRATION TEST ===")
-        print("="*60)
-        print("  CH5 = 12V power to Adafruit HAT")
-        print("  Stepper1 (M1/M2) = motor control")
-        print()
-        print("  LEAD SCREW CALIBRATION:")
-        print(f"    CM per revolution:    {LEAD_SCREW_CM_PER_REV} cm")
-        print(f"    Steps per revolution: {STEPPER_STEPS_PER_REV}")
-        print(f"    Target lift distance: {LIFT_DISTANCE_CM:.1f} cm")
-        print()
-        print(f"  CALCULATED:")
-        print(f"    LIFT_STEPS:      {LIFT_STEPS} steps")
-        print(f"    LIFT_STEP_DELAY: {LIFT_STEP_DELAY}s")
-        est_time = LIFT_STEPS * LIFT_STEP_DELAY
-        print(f"    Estimated time:  {est_time:.1f}s per lift")
-        print()
-        print("  Keys:")
-        print("    U - Lift UP (full movement)")
-        print("    D - Lift DOWN (full movement)")
-        print("    1 - Single step UP")
-        print("    2 - Single step DOWN")
-        print("    +/= - Increase steps by 100")
-        print("    -/_ - Decrease steps by 100")
-        print("    ]/} - Increase delay (slower)")
-        print("    [/{ - Decrease delay (faster)")
-        print("    S - Release stepper")
-        print("    R - Reset state to DOWN")
-        print("    Q - Quit")
-        print("="*60)
+        # Current test values - start with configured distance
+        test_cm = LIFT_DISTANCE_CM  # Default 7.0cm
+        test_delay = LIFT_STEP_DELAY  # Default 0.003s
 
-        test_steps = LIFT_STEPS
-        test_delay = LIFT_STEP_DELAY
+        def cm_to_steps(cm):
+            return int((cm / LEAD_SCREW_CM_PER_REV) * STEPPER_STEPS_PER_REV)
+
+        def steps_to_cm(steps):
+            return (steps / STEPPER_STEPS_PER_REV) * LEAD_SCREW_CM_PER_REV
+
+        def print_info(action=""):
+            """Print current settings and what they mean."""
+            test_steps = cm_to_steps(test_cm)
+            est_time = test_steps * test_delay
+            final_height = LIFT_START_HEIGHT_CM + test_cm
+
+            print(f"\n  {action}")
+            print(f"  ┌─────────────────────────────────────────────────────┐")
+            print(f"  │  LIFT DISTANCE: {test_cm:.1f} cm  ({test_steps} steps)          │")
+            print(f"  │  DELAY: {test_delay:.4f}s  (TIME: ~{est_time:.1f}s per lift)    │")
+            print(f"  ├─────────────────────────────────────────────────────┤")
+            print(f"  │  Start height:  {LIFT_START_HEIGHT_CM:.1f} cm (claw at ground)      │")
+            print(f"  │  Final height:  {final_height:.1f} cm (after lift)            │")
+            print(f"  │  Can height:    {LIFT_CAN_HEIGHT_CM:.1f} cm (needed to clear)      │")
+            print(f"  │  Clearance:     {final_height - LIFT_CAN_HEIGHT_CM:+.1f} cm {'OK' if final_height >= LIFT_CAN_HEIGHT_CM else 'TOO LOW!'}                     │")
+            print(f"  └─────────────────────────────────────────────────────┘")
+
+        print("\n" + "="*65)
+        print("        === LIFT STEPPER CALIBRATION TEST ===")
+        print("="*65)
+        print("  Hardware: CH5 → 12V → Adafruit HAT → Stepper1 (M1/M2)")
+        print(f"  Lead screw: {LEAD_SCREW_CM_PER_REV} cm/rev, {STEPPER_STEPS_PER_REV} steps/rev")
+        print()
+        print("  ┌────────────────────────────────────────────────────────┐")
+        print("  │  CONTROLS:                                             │")
+        print("  │    [U] Lift UP    [D] Lift DOWN                        │")
+        print("  │    [W] +0.5cm     [S] -0.5cm    (fine adjust)          │")
+        print("  │    [A] +1.0cm     [Z] -1.0cm    (coarse adjust)        │")
+        print("  │    [+] slower     [-] faster    (delay)                │")
+        print("  │    [1] step up    [2] step down (single step)          │")
+        print("  │    [P] release    [R] reset     [Q] quit               │")
+        print("  └────────────────────────────────────────────────────────┘")
+        print()
+        print("  WHAT THE VALUES MEAN:")
+        print("    ↑ More CM = Higher lift = More clearance for stacking")
+        print("    ↓ Less CM = Lower lift  = Faster, less power usage")
+        print("    ↑ More DELAY = Slower   = More torque, reliable")
+        print("    ↓ Less DELAY = Faster   = Quick but may skip steps")
+        print()
+        print("  RECOMMENDATIONS:")
+        print("    7cm @ 0.003s = ~5.3s lift (Gemini default, good balance)")
+        print("    8cm @ 0.003s = ~6.0s lift (extra clearance)")
+        print("    7cm @ 0.002s = ~3.5s lift (faster, may skip)")
+        print("="*65)
+
+        print_info("INITIAL VALUES")
+
         cv2.namedWindow('Lift Test')
 
         # Initialize stepper
-        print("Initializing stepper...")
+        print("\nInitializing stepper (1s wake-up)...")
         try:
             self.motor._init_stepper()
             print("Stepper ready!")
@@ -2600,23 +2652,49 @@ class FinalAutonomous:
             return
 
         while True:
+            test_steps = cm_to_steps(test_cm)
+            est_time = test_steps * test_delay
+            final_height = LIFT_START_HEIGHT_CM + test_cm
+            clearance = final_height - LIFT_CAN_HEIGHT_CM
+
             # Show camera feed with lift info
             img, dets, blues = self.frame()
             if img is not None:
                 disp = self.yolo.draw(img.copy())
 
-                # Show current settings
-                cv2.putText(disp, f"LIFT STEPPER TEST", (10, 30),
-                           cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
-                cv2.putText(disp, f"Steps: {test_steps}", (10, 60),
-                           cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
-                cv2.putText(disp, f"Delay: {test_delay:.3f}s", (10, 85),
-                           cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
-                cv2.putText(disp, f"State: {'UP' if self.motor._lift_up else 'DOWN'}", (10, 110),
-                           cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 0), 2)
+                # Dark background for text
+                cv2.rectangle(disp, (0, 0), (280, 160), (30, 30, 30), -1)
 
-                cv2.putText(disp, "[U]p [D]own [1/2]single [+/-]steps []/[]delay", (10, 460),
-                           cv2.FONT_HERSHEY_SIMPLEX, 0.4, (200, 200, 200), 1)
+                # Title
+                cv2.putText(disp, "LIFT STEPPER TEST", (10, 25),
+                           cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
+
+                # Main values
+                cv2.putText(disp, f"Distance: {test_cm:.1f} cm", (10, 55),
+                           cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
+                cv2.putText(disp, f"Steps:    {test_steps}", (10, 80),
+                           cv2.FONT_HERSHEY_SIMPLEX, 0.5, (200, 200, 200), 1)
+                cv2.putText(disp, f"Delay:    {test_delay:.4f}s", (10, 100),
+                           cv2.FONT_HERSHEY_SIMPLEX, 0.5, (200, 200, 200), 1)
+                cv2.putText(disp, f"Time:     ~{est_time:.1f}s", (10, 120),
+                           cv2.FONT_HERSHEY_SIMPLEX, 0.5, (200, 200, 200), 1)
+
+                # Clearance indicator
+                if clearance >= 0:
+                    cv2.putText(disp, f"Clearance: +{clearance:.1f}cm OK", (10, 145),
+                               cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1)
+                else:
+                    cv2.putText(disp, f"Clearance: {clearance:.1f}cm LOW!", (10, 145),
+                               cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 255), 2)
+
+                # State indicator
+                state_color = (0, 255, 255) if self.motor._lift_up else (255, 255, 0)
+                cv2.putText(disp, f"{'UP' if self.motor._lift_up else 'DOWN'}", (220, 25),
+                           cv2.FONT_HERSHEY_SIMPLEX, 0.7, state_color, 2)
+
+                # Controls hint
+                cv2.putText(disp, "[U/D]move [W/S/A/Z]cm [+/-]delay [Q]uit", (10, 460),
+                           cv2.FONT_HERSHEY_SIMPLEX, 0.4, (150, 150, 150), 1)
 
                 cv2.imshow('Lift Test', disp)
 
@@ -2627,74 +2705,103 @@ class FinalAutonomous:
                 self.motor.lift_stop()
                 break
 
-            elif key == ord('s') or key == ord('S'):
-                print("  Releasing stepper...")
+            elif key == ord('p') or key == ord('P'):
+                print("  Releasing stepper (motor can move freely now)")
                 self.motor._stepper_kit.stepper1.release()
 
             elif key == ord('u') or key == ord('U'):
-                cm_est = (test_steps / STEPPER_STEPS_PER_REV) * LEAD_SCREW_CM_PER_REV
-                est_time = test_steps * test_delay
-                print(f"  Lifting UP {cm_est:.1f}cm ({test_steps} steps, ~{est_time:.1f}s)...")
+                print(f"\n  >>> LIFTING UP {test_cm:.1f}cm ({test_steps} steps)...")
+                start = time.time()
                 for i in range(test_steps):
                     self.motor._stepper_kit.stepper1.onestep(direction=stepper.FORWARD, style=stepper.DOUBLE)
                     time.sleep(test_delay)
-                # Release to prevent overheating
+                elapsed = time.time() - start
                 self.motor._stepper_kit.stepper1.release()
                 self.motor._lift_up = True
-                print(f"  Lift UP complete & RELEASED")
+                print(f"  <<< Lift UP complete in {elapsed:.1f}s (released)")
 
             elif key == ord('d') or key == ord('D'):
-                cm_est = (test_steps / STEPPER_STEPS_PER_REV) * LEAD_SCREW_CM_PER_REV
-                est_time = test_steps * test_delay
-                print(f"  Lowering DOWN {cm_est:.1f}cm ({test_steps} steps, ~{est_time:.1f}s)...")
+                print(f"\n  >>> LOWERING DOWN {test_cm:.1f}cm ({test_steps} steps)...")
+                start = time.time()
                 for i in range(test_steps):
                     self.motor._stepper_kit.stepper1.onestep(direction=stepper.BACKWARD, style=stepper.DOUBLE)
                     time.sleep(test_delay)
-                # Release to prevent overheating
+                elapsed = time.time() - start
                 self.motor._stepper_kit.stepper1.release()
                 self.motor._lift_up = False
-                print(f"  Lift DOWN complete & RELEASED")
+                print(f"  <<< Lift DOWN complete in {elapsed:.1f}s (released)")
 
             elif key == ord('1'):
-                print("  Single step UP (DOUBLE)")
+                print("  Single step UP")
                 self.motor._stepper_kit.stepper1.onestep(direction=stepper.FORWARD, style=stepper.DOUBLE)
 
             elif key == ord('2'):
-                print("  Single step DOWN (DOUBLE)")
+                print("  Single step DOWN")
                 self.motor._stepper_kit.stepper1.onestep(direction=stepper.BACKWARD, style=stepper.DOUBLE)
 
+            # Distance adjustments
+            elif key == ord('w') or key == ord('W'):
+                old_cm = test_cm
+                test_cm = min(15.0, test_cm + 0.5)
+                if test_cm != old_cm:
+                    print_info(f"DISTANCE +0.5cm: {old_cm:.1f} → {test_cm:.1f} cm")
+
+            elif key == ord('s') or key == ord('S'):
+                old_cm = test_cm
+                test_cm = max(1.0, test_cm - 0.5)
+                if test_cm != old_cm:
+                    print_info(f"DISTANCE -0.5cm: {old_cm:.1f} → {test_cm:.1f} cm")
+
+            elif key == ord('a') or key == ord('A'):
+                old_cm = test_cm
+                test_cm = min(15.0, test_cm + 1.0)
+                if test_cm != old_cm:
+                    print_info(f"DISTANCE +1.0cm: {old_cm:.1f} → {test_cm:.1f} cm")
+
+            elif key == ord('z') or key == ord('Z'):
+                old_cm = test_cm
+                test_cm = max(1.0, test_cm - 1.0)
+                if test_cm != old_cm:
+                    print_info(f"DISTANCE -1.0cm: {old_cm:.1f} → {test_cm:.1f} cm")
+
+            # Delay adjustments
             elif key == ord('+') or key == ord('='):
-                test_steps = min(4000, test_steps + 100)
-                cm_est = (test_steps / STEPPER_STEPS_PER_REV) * LEAD_SCREW_CM_PER_REV
-                print(f"  Steps increased to {test_steps} (~{cm_est:.1f}cm)")
+                old_delay = test_delay
+                test_delay = min(0.020, test_delay + 0.001)
+                new_time = cm_to_steps(test_cm) * test_delay
+                print(f"  DELAY +0.001s: {old_delay:.4f} → {test_delay:.4f}s (slower, ~{new_time:.1f}s)")
 
             elif key == ord('-') or key == ord('_'):
-                test_steps = max(100, test_steps - 100)
-                cm_est = (test_steps / STEPPER_STEPS_PER_REV) * LEAD_SCREW_CM_PER_REV
-                print(f"  Steps decreased to {test_steps} (~{cm_est:.1f}cm)")
-
-            elif key == ord(']') or key == ord('}'):
-                test_delay = min(0.1, test_delay + 0.005)
-                print(f"  Delay increased to {test_delay:.3f}s (slower)")
-
-            elif key == ord('[') or key == ord('{'):
-                test_delay = max(0.001, test_delay - 0.005)
-                print(f"  Delay decreased to {test_delay:.3f}s (faster)")
+                old_delay = test_delay
+                test_delay = max(0.001, test_delay - 0.001)
+                new_time = cm_to_steps(test_cm) * test_delay
+                print(f"  DELAY -0.001s: {old_delay:.4f} → {test_delay:.4f}s (faster, ~{new_time:.1f}s)")
 
             elif key == ord('r') or key == ord('R'):
                 self.motor._lift_up = False
                 print("  State reset to DOWN")
 
         cv2.destroyWindow('Lift Test')
-        cm_est = (test_steps / STEPPER_STEPS_PER_REV) * LEAD_SCREW_CM_PER_REV
+
+        # Final summary
+        test_steps = cm_to_steps(test_cm)
         est_time = test_steps * test_delay
-        print(f"\nFinal test values:")
-        print(f"  Steps: {test_steps} (~{cm_est:.1f}cm)")
-        print(f"  Delay: {test_delay:.3f}s")
-        print(f"  Estimated time: {est_time:.1f}s per lift")
-        print(f"\nTo save, update in log.txt:")
-        print(f"  LIFT_STEPS = {test_steps}")
-        print(f"  LIFT_STEP_DELAY = {test_delay}")
+        final_height = LIFT_START_HEIGHT_CM + test_cm
+
+        print(f"\n" + "="*60)
+        print(f"  FINAL CALIBRATED VALUES:")
+        print(f"="*60)
+        print(f"  Distance: {test_cm:.1f} cm ({test_steps} steps)")
+        print(f"  Delay:    {test_delay:.4f}s")
+        print(f"  Time:     ~{est_time:.1f}s per lift")
+        print(f"  Height:   {LIFT_START_HEIGHT_CM:.1f} → {final_height:.1f} cm")
+        print()
+        print(f"  TO SAVE, update log.txt:")
+        print(f"    LIFT_MARGIN_CM = {test_cm - (LIFT_CAN_HEIGHT_CM - LIFT_START_HEIGHT_CM):.1f}")
+        print(f"    LIFT_STEP_DELAY = {test_delay}")
+        print(f"  OR override directly:")
+        print(f"    LIFT_STEPS = {test_steps}")
+        print(f"="*60)
 
 
 class TestRunner:
