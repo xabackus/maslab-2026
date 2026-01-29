@@ -9,6 +9,9 @@ Controls:
     [O] - Open claw
     [C] - Close claw
 
+    [H] - Set HOME (current position = bottom)
+    [1] - CALIBRATE (go bottom first, then up to top)
+
     [Q] - Quit
 """
 
@@ -26,9 +29,14 @@ from claw import Claw
 # --- CONFIGURATION ---
 POWER_SUPPLY_PORT = Raven.MotorChannel.CH5
 USE_STEPPER_2 = False
-
-# SPEED
 STEP_DELAY = 0.002
+
+# --- CALIBRATION ---
+TOTAL_TRAVEL_CM = 7.5          # Your elevator's full travel distance
+STEPS_PER_CM = None            # SET THIS AFTER CALIBRATION (e.g., 250)
+
+# --- SAFETY ---
+MIN_MARGIN_CM = 0.5            # Stop this far from bottom
 
 # --- KEYBOARD INPUT HELPER ---
 def get_key_non_blocking():
@@ -57,24 +65,39 @@ def main():
         print(f"Error: {e}")
         return
 
-    # 2. SETUP TERMINAL (To read keys instantly without Enter)
+    # 2. SETUP TERMINAL
     old_settings = termios.tcgetattr(sys.stdin)
     tty.setcbreak(sys.stdin.fileno())
 
+    # 3. POSITION TRACKING
+    current_position = 0
+    calibrated = STEPS_PER_CM is not None
+    min_steps = int(MIN_MARGIN_CM * STEPS_PER_CM) if calibrated else 0
+
     print("\n--- ELEVATOR + CLAW TEST ---")
-    print("ELEVATOR: 'f'=forward(up), 'b'=backward(down), 'd'=STOP")
+    print("ELEVATOR: 'f'=up, 'b'=down, 'd'=STOP")
+    print("          'h'=set HOME, '1'=CALIBRATE")
     print("CLAW:     'o'=open, 'c'=close")
     print("          'q'=quit")
 
+    if calibrated:
+        print(f"\nCALIBRATED: {STEPS_PER_CM} steps/cm")
+        print(f"SAFETY: Stops {MIN_MARGIN_CM}cm from bottom ({min_steps} steps)")
+    else:
+        print(f"\n*** NOT CALIBRATED ***")
+        print(f"1. Move to BOTTOM manually")
+        print(f"2. Press '1' to start calibration")
+        print(f"3. Press 'f' to go to TOP")
+        print(f"4. Press 'd' - will show STEPS_PER_CM")
+
     try:
         while True:
-            # Wait for start command
             char = sys.stdin.read(1)
 
             if char == 'q':
                 break
 
-            # --- CLAW CONTROLS ---
+            # --- CLAW ---
             elif char == 'o':
                 print("\n>>> OPENING CLAW...")
                 claw.open()
@@ -85,47 +108,81 @@ def main():
                 claw.close()
                 print(">>> CLAW CLOSED")
 
-            # --- ELEVATOR CONTROLS ---
+            # --- HOME ---
+            elif char == 'h':
+                current_position = min_steps if calibrated else 0
+                print(f"\n>>> HOME SET (position = {current_position} steps)")
+
+            # --- CALIBRATE ---
+            elif char == '1':
+                print("\n" + "="*40)
+                print("CALIBRATION: Make sure at BOTTOM!")
+                print(f"Press 'f' to go to TOP ({TOTAL_TRAVEL_CM}cm)")
+                print("Press 'd' when at top")
+                print("="*40)
+                current_position = 0
+
+            # --- ELEVATOR ---
             direction = None
             if char == 'f':
                 direction = stepper.FORWARD
-                print("\n>>> MOVING FORWARD... Press 'd' to STOP!")
+                print("\n>>> MOVING UP... Press 'd' to STOP!")
             elif char == 'b':
                 direction = stepper.BACKWARD
-                print("\n>>> MOVING BACKWARD... Press 'd' to STOP!")
+                print("\n>>> MOVING DOWN... Press 'd' to STOP!")
 
             if direction:
-                # --- START TIMER ---
                 start_time = time.time()
                 steps_taken = 0
+                hit_limit = False
 
-                # Move until 'd' is pressed
                 while True:
+                    # SAFETY CHECK (only if calibrated and going down)
+                    if calibrated and direction == stepper.BACKWARD:
+                        if current_position <= min_steps:
+                            print(f"\n>>> SAFETY LIMIT! ({MIN_MARGIN_CM}cm from bottom)")
+                            hit_limit = True
+                            break
+
                     active_stepper.onestep(direction=direction, style=stepper.DOUBLE)
                     time.sleep(STEP_DELAY)
                     steps_taken += 1
 
+                    # Track position
+                    if direction == stepper.FORWARD:
+                        current_position += 1
+                    else:
+                        current_position -= 1
+
                     # Check for 'd' key
                     key = get_key_non_blocking()
                     if key == 'd':
-                        break # STOP LOOP
+                        break
 
-                # --- STOP TIMER ---
+                # Stop
                 end_time = time.time()
                 duration = end_time - start_time
-
-                # Stop Motor
                 active_stepper.release()
 
-                print(f"\n>>> STOPPED.")
-                print(f"Time:  {duration:.4f} seconds")
-                print(f"Steps: {steps_taken}")
+                print(f"\n>>> STOPPED{'  (LIMIT)' if hit_limit else ''}")
+                print(f"Time:     {duration:.4f}s")
+                print(f"Steps:    {steps_taken}")
+                print(f"Position: {current_position} steps")
+
+                # Show calibration result if went up a lot
+                if not calibrated and direction == stepper.FORWARD and steps_taken > 100:
+                    calc = steps_taken / TOTAL_TRAVEL_CM
+                    calc_min = int(MIN_MARGIN_CM * calc)
+                    print(f"\n*** CALIBRATION RESULT ***")
+                    print(f"{TOTAL_TRAVEL_CM}cm = {steps_taken} steps")
+                    print(f"STEPS_PER_CM = {calc:.1f}")
+                    print(f"MIN_STEPS (0.5cm) = {calc_min}")
+                    print(f"\n>>> Update line 35: STEPS_PER_CM = {calc:.1f}")
 
     except KeyboardInterrupt:
         print("\nInterrupted.")
 
     finally:
-        # Restore terminal and shutdown
         termios.tcsetattr(sys.stdin, termios.TCSADRAIN, old_settings)
         print("\nShutting down...")
         if 'kit' in locals():
