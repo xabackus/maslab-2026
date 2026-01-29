@@ -535,28 +535,45 @@ class TournamentExploration:
             return best['color'], best
         return None, None
 
-    def _fast_detect(self):
-        """Fast single-frame detection for approach loop. Returns (color, depth_cm, x_offset) or (None, None, None)."""
+    def _fast_detect(self, target_color=None):
+        """
+        Fast single-frame detection for approach loop.
+
+        Args:
+            target_color: If specified, only detect cans of this color.
+                         If None, detect any can (closest).
+
+        Returns (color, depth_cm, x_offset) or (None, None, None).
+        """
         img, depth_frame = self.cam.get_frames()
         if img is None:
             return None, None, None
 
         dets = self.yolo.detect(img, self.cam.get_depth_at_box)
 
-        # Find best can
+        # Find cans, optionally filtered by color
         cans = [d for d in dets if d.is_can and d.depth_m > 0]
+
+        if target_color:
+            # Filter to only target color
+            cans = [d for d in cans if d.class_name.replace('_can', '') == target_color]
+
         if not cans:
             return None, None, None
 
-        best = min(cans, key=lambda d: d.depth_m)  # Closest can
+        best = min(cans, key=lambda d: d.depth_m)  # Closest can (of target color)
         depth_cm = best.depth_m * 100
         x_offset = best.center[0] - FRAME_WIDTH // 2
         color = best.class_name.replace('_can', '')
 
         # Display
         disp = self.yolo.draw(img.copy())
-        cv2.putText(disp, f"{depth_cm:.0f}cm x={x_offset:+d}", (10, 30),
+        label = f"{color.upper()} {depth_cm:.0f}cm x={x_offset:+d}"
+        cv2.putText(disp, label, (10, 30),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
+        if target_color:
+            cv2.putText(disp, f"TARGET: {target_color.upper()}", (10, 60),
+                       cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
         cv2.imshow('Camera', disp)
         cv2.waitKey(1)
 
@@ -571,15 +588,23 @@ class TournamentExploration:
         turn_angle = self._normalize(target_angle - current_heading)
         return turn_angle
 
-    def _visual_approach(self):
+    def _visual_approach(self, target_color=None):
         """
         Approach a can using visual feedback.
+
+        Args:
+            target_color: If specified, only track cans of this color.
+                         LOCKS onto this color throughout the approach.
+
         Returns (success, color, final_depth_cm) when can reaches blind spot.
 
         Uses fast single-frame detection, proper steering sign, and
         center verification before blind drive.
         """
-        self.log("Starting visual approach...")
+        if target_color:
+            self.log(f"Starting visual approach to {target_color.upper()} can...")
+        else:
+            self.log("Starting visual approach...")
 
         # Reset encoders for drift correction during approach
         self.motor._init()
@@ -589,7 +614,7 @@ class TournamentExploration:
         lost_frames = 0
         max_lost = 5
         last_depth_cm = 999
-        last_color = None
+        last_color = target_color  # Start with target color
         loop_count = 0
 
         # Steering constants (matched to final_test.py)
@@ -601,8 +626,8 @@ class TournamentExploration:
         while not self.abort:
             loop_count += 1
 
-            # FAST single-frame detection (not slow 3-frame _detect_objects)
-            color, depth_cm, x_offset = self._fast_detect()
+            # FAST single-frame detection - FILTERED by target color if specified
+            color, depth_cm, x_offset = self._fast_detect(target_color)
 
             if depth_cm is None:
                 lost_frames += 1
@@ -646,8 +671,8 @@ class TournamentExploration:
                     self.motor.turn(turn_amount)
                     time.sleep(0.1)
 
-                    # Re-detect after turn
-                    color, depth_cm, x_offset = self._fast_detect()
+                    # Re-detect after turn (same target color)
+                    color, depth_cm, x_offset = self._fast_detect(target_color)
                     if depth_cm is None:
                         # Lost can during centering - it's in the claw zone!
                         self.log(f"    Can disappeared during centering - IN BLIND ZONE")
@@ -762,8 +787,16 @@ class TournamentExploration:
         self.log(f"No {can_color} zone found, using nearest: {nearest_color} zone at {nearest_dist:.0f}\"")
         return nearest_color, nearest_zone
 
-    def _fast_detect_zone(self):
-        """Fast single-frame detection for zones. Returns (color, depth_cm, x_offset) or (None, None, None)."""
+    def _fast_detect_zone(self, target_color=None):
+        """
+        Fast single-frame detection for zones.
+
+        Args:
+            target_color: If specified, prefer this color zone. If not visible,
+                         fall back to any zone (for deposit fallback).
+
+        Returns (color, depth_cm, x_offset) or (None, None, None).
+        """
         img, depth_frame = self.cam.get_frames()
         if img is None:
             return None, None, None
@@ -775,6 +808,13 @@ class TournamentExploration:
         if not zones:
             return None, None, None
 
+        # If target color specified, prefer that color
+        if target_color:
+            target_zones = [d for d in zones if d.class_name.replace('_zone', '') == target_color]
+            if target_zones:
+                zones = target_zones  # Use only target color zones
+            # If no target zones, fall back to any zone (better than nothing)
+
         best = min(zones, key=lambda d: d.depth_m)  # Closest zone
         depth_cm = best.depth_m * 100
         x_offset = best.center[0] - FRAME_WIDTH // 2
@@ -782,19 +822,31 @@ class TournamentExploration:
 
         # Display
         disp = self.yolo.draw(img.copy())
-        cv2.putText(disp, f"ZONE {color} {depth_cm:.0f}cm x={x_offset:+d}", (10, 30),
+        label = f"ZONE {color.upper()} {depth_cm:.0f}cm x={x_offset:+d}"
+        cv2.putText(disp, label, (10, 30),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
+        if target_color:
+            cv2.putText(disp, f"TARGET: {target_color.upper()} zone", (10, 60),
+                       cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 200, 0), 2)
         cv2.imshow('Camera', disp)
         cv2.waitKey(1)
 
         return color, depth_cm, x_offset
 
-    def _visual_approach_zone(self):
+    def _visual_approach_zone(self, target_color=None):
         """
         Approach a zone using visual feedback. Same logic as can approach.
+
+        Args:
+            target_color: Preferred zone color. Will fall back to any zone if
+                         target color not visible.
+
         Returns (success, color) when zone reaches blind spot.
         """
-        self.log("Starting visual approach to zone...")
+        if target_color:
+            self.log(f"Starting visual approach to {target_color.upper()} zone...")
+        else:
+            self.log("Starting visual approach to zone...")
 
         # Reset encoders
         self.motor._init()
@@ -804,7 +856,7 @@ class TournamentExploration:
         lost_frames = 0
         max_lost = 5
         last_depth_cm = 999
-        last_color = None
+        last_color = target_color
         loop_count = 0
 
         APPROACH_STEERING_KP = 0.10
@@ -815,7 +867,7 @@ class TournamentExploration:
         while not self.abort:
             loop_count += 1
 
-            color, depth_cm, x_offset = self._fast_detect_zone()
+            color, depth_cm, x_offset = self._fast_detect_zone(target_color)
 
             if depth_cm is None:
                 lost_frames += 1
@@ -854,14 +906,14 @@ class TournamentExploration:
                     self.motor.turn(turn_amount)
                     time.sleep(0.1)
 
-                    color, depth_cm, x_offset = self._fast_detect_zone()
+                    color, depth_cm, x_offset = self._fast_detect_zone(target_color)
                     if depth_cm is None:
                         self.log(f"    Zone disappeared during centering - IN ZONE")
                         return True, last_color
                     last_color = color
                     last_depth_cm = depth_cm
 
-                self.log(f"  CENTERED - proceeding to zone")
+                self.log(f"  CENTERED on {color} zone - proceeding")
                 return True, color
 
             # Visual steering
@@ -1112,21 +1164,21 @@ class TournamentExploration:
         Search for a zone by surveying. Similar to can search but looks for zones.
         Returns True if zone found in view, False if not found after survey.
         """
-        self.log(f"Searching for {target_color} zone (or any zone)...")
+        self.log(f"Searching for {target_color.upper()} zone (prefer matching, accept any)...")
 
-        # First check current view
-        color, depth_cm, x_offset = self._fast_detect_zone()
+        # First check current view (prefer target color, accept any)
+        color, depth_cm, x_offset = self._fast_detect_zone(target_color)
         if depth_cm is not None:
-            self.log(f"  Found {color} zone at {depth_cm:.0f}cm!")
+            self.log(f"  Found {color.upper()} zone at {depth_cm:.0f}cm!")
             return True
 
         # Survey left/right to find zone
         for angle in [-30, 60, -60, 90, -90]:
             self.motor.turn(angle)
             time.sleep(0.15)
-            color, depth_cm, x_offset = self._fast_detect_zone()
+            color, depth_cm, x_offset = self._fast_detect_zone(target_color)
             if depth_cm is not None:
-                self.log(f"  Found {color} zone at {depth_cm:.0f}cm!")
+                self.log(f"  Found {color.upper()} zone at {depth_cm:.0f}cm!")
                 return True
 
         self.log("  No zone found in survey")
@@ -1171,21 +1223,27 @@ class TournamentExploration:
             self._update_visible_area()
 
             # =====================================================
-            # STEP 1: FIND A CAN
+            # STEP 1: FIND A CAN (and LOCK onto its color)
             # =====================================================
             self.log("--- STEP 1: Finding a can ---")
+
+            target_color = None  # The color we're locked onto
 
             # First check if we see a can right now
             color, depth_cm, x_offset = self._fast_detect()
 
-            if depth_cm is None:
+            if depth_cm is not None:
+                # Lock onto this can's color
+                target_color = color
+                self.log(f"  LOCKED onto {target_color.upper()} can at {depth_cm:.0f}cm")
+            else:
                 # No can in view - check known cans or search
                 target_color, target_can = self._find_nearest_can()
 
                 if target_can is not None:
-                    # Navigate toward known can
+                    # Navigate toward known can (already locked onto target_color from map)
                     turn_angle = self._angle_to_target(target_can['world_x'], target_can['world_y'])
-                    self.log(f"  Turning {turn_angle:.0f}° toward known {target_color} can")
+                    self.log(f"  LOCKED onto {target_color.upper()} (from map), turning {turn_angle:.0f}°")
                     if abs(turn_angle) > 5:
                         self.motor.turn(turn_angle)
                         time.sleep(0.15)
@@ -1195,33 +1253,39 @@ class TournamentExploration:
                                           (target_can['world_y'] - self.pos_y)**2)
                     drive_dist = max(0, target_dist - 24)
                     if drive_dist > 6:
-                        self.log(f"  Driving {drive_dist:.0f}\" toward can")
+                        self.log(f"  Driving {drive_dist:.0f}\" toward {target_color} can")
                         self.motor.move(drive_dist)
                         self._update_pos(drive_dist)
                         self._update_map()
 
-                    # Check if we see it now
-                    color, depth_cm, x_offset = self._fast_detect()
+                    # Check if we see the TARGET COLOR can now
+                    color, depth_cm, x_offset = self._fast_detect(target_color)
 
                 if depth_cm is None:
-                    # Still no can - run search pattern
+                    # Still no can - run search pattern (returns any can)
                     self.log("  Running search pattern...")
                     color, depth_cm, x_offset = self._search_for_can()
                     if depth_cm is None:
                         self.log("  No cans found - game complete!")
                         break
+                    # Lock onto whatever color we found
+                    target_color = color
+                    self.log(f"  LOCKED onto {target_color.upper()} (from search)")
 
-            grabbed_color = color
-            self.log(f"  Target: {grabbed_color} can at {depth_cm:.0f}cm")
+            self.log(f"  Target: {target_color.upper()} can at {depth_cm:.0f}cm")
 
             # =====================================================
-            # STEP 2: APPROACH AND GRAB CAN
+            # STEP 2: APPROACH AND GRAB CAN (locked onto target_color)
             # =====================================================
-            self.log("--- STEP 2: Approaching can ---")
-            success, grabbed_color, final_depth = self._visual_approach()
+            self.log(f"--- STEP 2: Approaching {target_color.upper()} can ---")
+            success, grabbed_color, final_depth = self._visual_approach(target_color)
             if not success:
                 self.log("  Visual approach failed, trying again...")
                 continue
+
+            # grabbed_color should match target_color (since we locked onto it)
+            if grabbed_color != target_color:
+                self.log(f"  Warning: grabbed {grabbed_color} but targeted {target_color}")
 
             self.log("--- STEP 2b: Grabbing can ---")
             grab_success = self._blind_grab()
@@ -1230,8 +1294,8 @@ class TournamentExploration:
 
             self.log(f"  GRABBED: {grabbed_color.upper()} can")
 
-            # Remove this can from our map (we have it now)
-            self._remove_nearest_can_from_map()
+            # Remove this can from our map BY COLOR (not position)
+            self._remove_can_from_map(grabbed_color)
 
             # =====================================================
             # STEP 3: FIND TARGET ZONE
@@ -1269,10 +1333,10 @@ class TournamentExploration:
                 continue
 
             # =====================================================
-            # STEP 4: APPROACH ZONE
+            # STEP 4: APPROACH ZONE (prefer matching color)
             # =====================================================
-            self.log("--- STEP 4: Approaching zone ---")
-            zone_success, zone_color = self._visual_approach_zone()
+            self.log(f"--- STEP 4: Approaching zone (prefer {grabbed_color}) ---")
+            zone_success, zone_color = self._visual_approach_zone(grabbed_color)
             if not zone_success:
                 self.log("  Zone approach failed - releasing here")
                 self.claw.open()
@@ -1303,27 +1367,36 @@ class TournamentExploration:
 
         return cans_deposited
 
-    def _remove_nearest_can_from_map(self):
-        """Remove the nearest can from our internal map (we just grabbed it)."""
+    def _remove_can_from_map(self, grabbed_color):
+        """
+        Remove a can of the specified color from our internal map.
+        Removes the nearest can of that color to our current position.
+
+        Args:
+            grabbed_color: The color of the can we just grabbed.
+        """
+        if grabbed_color not in self.cans_found:
+            self.log(f"  Warning: No {grabbed_color} cans in map to remove")
+            return
+
+        # Find nearest can of this color
+        cans = self.cans_found[grabbed_color]
         nearest_dist = float('inf')
-        nearest_color = None
         nearest_idx = -1
 
-        for color, cans in self.cans_found.items():
-            for i, c in enumerate(cans):
-                dx = c['world_x'] - self.pos_x
-                dy = c['world_y'] - self.pos_y
-                dist = math.sqrt(dx*dx + dy*dy)
-                if dist < nearest_dist:
-                    nearest_dist = dist
-                    nearest_color = color
-                    nearest_idx = i
+        for i, c in enumerate(cans):
+            dx = c['world_x'] - self.pos_x
+            dy = c['world_y'] - self.pos_y
+            dist = math.sqrt(dx*dx + dy*dy)
+            if dist < nearest_dist:
+                nearest_dist = dist
+                nearest_idx = i
 
-        if nearest_color and nearest_idx >= 0:
-            removed = self.cans_found[nearest_color].pop(nearest_idx)
-            self.log(f"  Removed {nearest_color} can from map at ({removed['world_x']:.0f}\", {removed['world_y']:.0f}\")")
-            if not self.cans_found[nearest_color]:
-                del self.cans_found[nearest_color]
+        if nearest_idx >= 0:
+            removed = self.cans_found[grabbed_color].pop(nearest_idx)
+            self.log(f"  Removed {grabbed_color} can from map at ({removed['world_x']:.0f}\", {removed['world_y']:.0f}\")")
+            if not self.cans_found[grabbed_color]:
+                del self.cans_found[grabbed_color]
 
 
 # =============================================================================
