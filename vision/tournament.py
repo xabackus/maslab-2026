@@ -525,13 +525,27 @@ class TournamentExploration:
     # GAME PHASE
     # =========================================================================
     def _find_nearest_can(self):
-        """Find the nearest can from exploration data. Returns (color, can_data) or (None, None)."""
+        """Find the nearest can from exploration data. Skips cans near zones. Returns (color, can_data) or (None, None)."""
         nearest = None
         nearest_dist = float('inf')
         nearest_color = None
 
+        # Zone proximity threshold - don't target cans within 18" of a zone center
+        ZONE_PROXIMITY = 18
+
         for color, cans in self.cans_found.items():
             for c in cans:
+                # Skip cans that are too close to any known zone
+                near_zone = False
+                for zone_color, zone in self.zones_found.items():
+                    zone_dist = math.sqrt((c['world_x'] - zone['world_x'])**2 +
+                                         (c['world_y'] - zone['world_y'])**2)
+                    if zone_dist < ZONE_PROXIMITY:
+                        near_zone = True
+                        break
+                if near_zone:
+                    continue  # Skip this can - it's in/near a zone
+
                 # Distance from current position
                 dx = c['world_x'] - self.pos_x
                 dy = c['world_y'] - self.pos_y
@@ -558,6 +572,7 @@ class TournamentExploration:
     def _fast_detect(self, target_color=None):
         """
         Fast single-frame detection for approach loop.
+        Filters out cans that are in/near known zones.
 
         Args:
             target_color: If specified, only detect cans of this color.
@@ -570,6 +585,7 @@ class TournamentExploration:
             return None, None, None
 
         dets = self.yolo.detect(img, self.cam.get_depth_at_box)
+        current_heading = self._get_heading()
 
         # Find cans, optionally filtered by color
         cans = [d for d in dets if d.is_can and d.depth_m > 0]
@@ -578,10 +594,38 @@ class TournamentExploration:
             # Filter to only target color
             cans = [d for d in cans if d.class_name.replace('_can', '') == target_color]
 
+        # Filter out cans that are near known zones (world coordinate check)
+        ZONE_PROXIMITY = 18  # inches
+        filtered_cans = []
+        for can in cans:
+            # Estimate can's world position
+            depth_cm = can.depth_m * 100
+            horiz_cm = depth_cm * math.cos(math.radians(ANGLE))
+            depth_in = horiz_cm / 2.54
+            x_off = can.center[0] - FRAME_WIDTH // 2
+            angle_off = (x_off / (FRAME_WIDTH / 2)) * 30
+            world_angle = self._normalize(current_heading + angle_off)
+            h_rad = math.radians(world_angle)
+            can_x = self.pos_x + depth_in * math.sin(h_rad)
+            can_y = self.pos_y + depth_in * math.cos(h_rad)
+
+            # Check if too close to any known zone
+            near_zone = False
+            for zone_color, zone in self.zones_found.items():
+                zone_dist = math.sqrt((can_x - zone['world_x'])**2 +
+                                     (can_y - zone['world_y'])**2)
+                if zone_dist < ZONE_PROXIMITY:
+                    near_zone = True
+                    break
+            if not near_zone:
+                filtered_cans.append(can)
+
+        cans = filtered_cans
+
         if not cans:
             return None, None, None
 
-        best = min(cans, key=lambda d: d.depth_m)  # Closest can (of target color)
+        best = min(cans, key=lambda d: d.depth_m)  # Closest can (not in zone)
         depth_cm = best.depth_m * 100
         x_offset = best.center[0] - FRAME_WIDTH // 2
         color = best.class_name.replace('_can', '')
@@ -1170,8 +1214,8 @@ class TournamentExploration:
         self.claw.open()
         time.sleep(0.3)
 
-        # Back up to clear the can
-        backup_dist = 8.0  # Back up 8 inches
+        # Back up well clear of the can (don't accidentally bump it out)
+        backup_dist = 14.0  # Back up 14 inches
         self.log(f"  Backing up {backup_dist}\"...")
         self.motor.move(-backup_dist)
         self._update_pos(-backup_dist)
@@ -1488,8 +1532,12 @@ class TournamentExploration:
                         self._update_pos(drive_dist)
                         self._update_map()
 
-                    # Check if we see the TARGET COLOR can now
-                    color, depth_cm, x_offset = self._fast_detect(target_color)
+                    # Check if we see ANY can now (not just target color!)
+                    # Cans move - grab whatever we actually see
+                    color, depth_cm, x_offset = self._fast_detect()  # No color filter!
+                    if depth_cm is not None:
+                        target_color = color  # Update to actual color seen
+                        self.log(f"  Found {target_color.upper()} can at {depth_cm:.0f}cm (actual)")
 
                 if depth_cm is None:
                     # Still no can - run search pattern (returns any can)
@@ -1498,17 +1546,17 @@ class TournamentExploration:
                     if depth_cm is None:
                         self.log("  No cans found - game complete!")
                         break
-                    # Lock onto whatever color we found
                     target_color = color
                     self.log(f"  LOCKED onto {target_color.upper()} (from search)")
 
             self.log(f"  Target: {target_color.upper()} can at {depth_cm:.0f}cm")
 
             # =====================================================
-            # STEP 2: APPROACH AND GRAB CAN (locked onto target_color)
+            # STEP 2: APPROACH AND GRAB CAN (use actual visible color)
             # =====================================================
             self.log(f"--- STEP 2: Approaching {target_color.upper()} can ---")
-            success, grabbed_color, final_depth = self._visual_approach(target_color)
+            # Don't filter by color during approach - grab whatever is in front
+            success, grabbed_color, final_depth = self._visual_approach()
             if not success:
                 self.log("  Visual approach failed, trying again...")
                 continue
