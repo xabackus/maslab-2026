@@ -183,46 +183,38 @@ class Motor:
         self._stop()
 
     def drive_forward_continuous(self, speed, steering_correction=0):
-        """Drive forward continuously with encoder and visual correction.
-        
-        Combines encoder-based heading correction with visual steering correction.
-        Continuously drives forward (doesn't stop until stop() is called).
-        
+        """Drive forward continuously with encoder balancing and visual correction.
+
         Args:
             speed: Base forward speed (0-100)
             steering_correction: Visual steering correction (positive = turn right)
         """
         self._init()
         speed = max(0, min(100, abs(speed)))
-        
+
         # Read encoder counts
         left_counts = abs(self._raven.get_motor_encoder(self._L))
         right_counts = abs(self._raven.get_motor_encoder(self._R))
-        
-        # Encoder-based drift correction
-        # If right > left, robot drifted CCW, speed up left (positive correction)
-        # If left > right, robot drifted CW, speed up right (negative correction)
-        encoder_diff = right_counts - left_counts
-        encoder_correction = encoder_diff * HEADING_KP
-        # When visual steering is active, use smaller encoder correction limit (±3)
-        # to prevent excessive corrections that cause oscillation (matches Xander's approach)
-        encoder_correction = max(-3, min(3, encoder_correction))  # Reduced limit for visual steering
-        
-        # Combine: visual steering + encoder correction
-        # Positive steering = turn right = speed up left, slow right
-        # Negative steering = turn left = slow left, speed up right
-        left_speed = speed + encoder_correction - steering_correction
-        right_speed = speed - encoder_correction + steering_correction
-        
+
+        # Encoder balancing: keep both wheels turning the same amount
+        # If left > right, slow left down (or speed up right)
+        encoder_diff = left_counts - right_counts  # positive = left ahead
+        encoder_correction = encoder_diff * 0.1  # Moderate gain for continuous driving
+        encoder_correction = max(-15, min(15, encoder_correction))
+
+        # Combine: encoder balancing + visual steering
+        # Positive steering = turn right = slow right
+        left_speed = speed - encoder_correction - steering_correction
+        right_speed = speed + encoder_correction + steering_correction
+
         # Clamp speeds
         left_speed = max(0, min(100, left_speed))
         right_speed = max(0, min(100, right_speed))
-        
-        # Apply motor speeds (forward = reverse=True for left, reverse=False for right)
+
+        # Apply motor speeds
         self._raven.set_motor_speed_factor(self._L, left_speed, reverse=True)
         self._raven.set_motor_speed_factor(self._R, right_speed, reverse=False)
-        
-        # Return actual speeds and encoder_diff for logging/analysis
+
         return left_speed, right_speed, encoder_diff
 
     def turn(self, deg):
@@ -321,9 +313,8 @@ class Motor:
 
     def move(self, inches):
         """Move by inches. Positive=forward, negative=backward. Returns actual.
-        Uses both encoder matching AND IMU heading hold to drive straight."""
+        Uses encoder-balanced acceleration and IMU heading hold to drive straight."""
         if inches == 0: return 0.0
-        print(f"[MOTOR] move({inches:.1f}in)")
         self._init()
         if self._raven is None:
             raise RuntimeError("Motor initialization failed - Raven is None")
@@ -338,94 +329,55 @@ class Motor:
         # Record starting heading for IMU-based correction
         start_heading = self._heading()
 
-        time.sleep(0.1)  # Brief stabilization
-
-        # Start motors at higher speed
-        if fwd:
-            self._raven.set_motor_speed_factor(self._L, MOVE_MAX_SPEED, reverse=True)
-            self._raven.set_motor_speed_factor(self._R, MOVE_MAX_SPEED, reverse=False)
-        else:
-            self._raven.set_motor_speed_factor(self._L, MOVE_MAX_SPEED, reverse=False)
-            self._raven.set_motor_speed_factor(self._R, MOVE_MAX_SPEED, reverse=True)
-
-        time.sleep(0.1)  # Brief motor start
-
-        # Check initial encoder reading
-        lc_start = abs(self._raven.get_motor_encoder(self._L))
-        rc_start = abs(self._raven.get_motor_encoder(self._R))
-
         max_time = 10.0
         start_time = time.time()
         loop_count = 0
-        last_avg = 0
-        stuck_count = 0
 
-        # Heading correction gain (stronger than encoder-only)
-        HEADING_CORRECTION_KP = 0.5  # degrees -> speed adjustment
+        # Start at low speed - will ramp up with encoder balancing
+        base_speed = MOVE_MIN_SPEED
 
         while True:
             loop_count += 1
             elapsed = time.time() - start_time
 
             if elapsed > max_time:
-                print(f"[MOTOR] TIMEOUT after {elapsed:.1f}s")
                 self._stop()
                 raise RuntimeError(f"Movement timeout")
 
             lc, rc = abs(self._raven.get_motor_encoder(self._L)), abs(self._raven.get_motor_encoder(self._R))
             avg = (lc + rc) / 2
 
-            # Stuck detection
-            if abs(avg - last_avg) < 1 and elapsed > 0.8:
-                stuck_count += 1
-                if stuck_count > 30:
-                    print(f"[MOTOR] STUCK - L:{lc}, R:{rc}")
-                    restart_speed = min(50, MOVE_MAX_SPEED)
-                    if fwd:
-                        self._raven.set_motor_speed_factor(self._L, restart_speed, reverse=True)
-                        self._raven.set_motor_speed_factor(self._R, restart_speed, reverse=False)
-                    else:
-                        self._raven.set_motor_speed_factor(self._L, restart_speed, reverse=False)
-                        self._raven.set_motor_speed_factor(self._R, restart_speed, reverse=True)
-                    time.sleep(0.3)
-                    lc_check = abs(self._raven.get_motor_encoder(self._L))
-                    rc_check = abs(self._raven.get_motor_encoder(self._R))
-                    if lc_check == lc and rc_check == rc:
-                        self._stop()
-                        raise RuntimeError(f"Motors stuck")
-                    stuck_count = 0
-            else:
-                stuck_count = 0
-
-            last_avg = avg
-
             if avg >= target:
                 break
 
-            # Distance-based speed - drive fast until close to target
-            err = (target - avg) / COUNTS_PER_INCH
-            spd = max(MOVE_MIN_SPEED, min(MOVE_MAX_SPEED, err * 4.0))
+            # Distance-based speed - ramp up quickly, slow down near target
+            remaining_inches = (target - avg) / COUNTS_PER_INCH
+            if remaining_inches > 6:
+                # Ramp up: increase speed based on how far we've gone
+                ramp = min(1.0, avg / (COUNTS_PER_INCH * 3))  # Full speed after 3 inches
+                base_speed = MOVE_MIN_SPEED + (MOVE_MAX_SPEED - MOVE_MIN_SPEED) * ramp
+            else:
+                # Slow down near target
+                base_speed = max(MOVE_MIN_SPEED, remaining_inches * 4)
 
-            # ENCODER correction: if right went more, speed up left
-            encoder_diff = rc - lc
-            encoder_cor = encoder_diff * 0.05  # Increased gain for higher speeds
-            encoder_cor = max(-15, min(15, encoder_cor))  # Wider limits
+            # ENCODER BALANCING: keep both wheels turning the same amount
+            # This is the key fix - aggressive correction based on encoder difference
+            encoder_diff = lc - rc  # positive = left ahead, need to slow left
+            encoder_cor = encoder_diff * 0.15  # Aggressive gain
+            encoder_cor = max(-30, min(30, encoder_cor))
 
             # IMU HEADING correction: maintain starting heading
             current_heading = self._heading()
-            heading_error = self._rotation(start_heading, current_heading)  # + = drifted CCW
-            imu_cor = heading_error * 1.5  # Much stronger IMU correction
-            imu_cor = max(-20, min(20, imu_cor))  # Wider limits
+            heading_error = self._rotation(start_heading, current_heading)
+            imu_cor = heading_error * 1.0
+            imu_cor = max(-15, min(15, imu_cor))
 
-            # Combined correction (both methods reinforce each other)
+            # Combined correction
             total_cor = encoder_cor + imu_cor
-            total_cor = max(-25, min(25, total_cor))  # Allow significant correction
-            ls = max(0, min(100, spd + total_cor))
-            rs = max(0, min(100, spd - total_cor))
 
-            # Log every 50 loops
-            if loop_count % 50 == 0:
-                print(f"[MOTOR] L:{lc} R:{rc} diff:{encoder_diff:+d} | heading:{current_heading:.1f}° err:{heading_error:+.1f}° | spd:{spd:.0f} L:{ls:.0f} R:{rs:.0f}")
+            # Apply correction: if left is ahead, slow left down
+            ls = max(0, min(100, base_speed - total_cor))
+            rs = max(0, min(100, base_speed + total_cor))
 
             if fwd:
                 self._raven.set_motor_speed_factor(self._L, ls, reverse=True)
@@ -433,12 +385,13 @@ class Motor:
             else:
                 self._raven.set_motor_speed_factor(self._L, ls, reverse=False)
                 self._raven.set_motor_speed_factor(self._R, rs, reverse=True)
-            time.sleep(0.01)
+
+            time.sleep(0.005)  # Fast loop for responsive correction
 
         self._stop()
         lc, rc = abs(self._raven.get_motor_encoder(self._L)), abs(self._raven.get_motor_encoder(self._R))
         final_heading = self._heading()
         heading_drift = self._rotation(start_heading, final_heading)
         actual = ((lc + rc) / 2) / COUNTS_PER_INCH
-        print(f"[MOTOR] Done: {actual:.1f}in | L:{lc} R:{rc} diff:{rc-lc:+d} | heading drift:{heading_drift:+.1f}°")
+        print(f"[MOTOR] {actual:.1f}in | L:{lc} R:{rc} diff:{lc-rc:+d} | drift:{heading_drift:+.1f}°")
         return actual if fwd else -actual
