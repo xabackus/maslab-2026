@@ -10,7 +10,7 @@ POWER_SUPPLY_PORT = Raven.MotorChannel.CH5
 USE_STEPPER_2 = False  # Set False for M1/M2
 
 # --- YOUR SPECIFIC CONSTANTS ---
-STEP_DELAY = 0.00300 # Slow speed (as requested)
+STEP_DELAY = 0.0025 # Slow speed (as requested)
 
 # --- HEIGHT CALCULATION ---
 # Target: Stack of two cans (12.3 - 5.3 = 7.0 cm)
