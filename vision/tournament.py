@@ -42,8 +42,8 @@ from motor import Motor
 STEP_DIST = 30            # Distance per step: 2ft 6in
 NUM_STEPS = 3             # Number of forward steps
 RETURN_DIST = 90          # Return distance: 7ft 6in
-SCAN_PAUSE = 0.15         # Pause time for snapshot
-TURN_SETTLE = 0.05        # Settle time after turn
+SCAN_PAUSE = 0.05         # Pause time for snapshot (reduced for speed)
+TURN_SETTLE = 0.03        # Settle time after turn (reduced for speed)
 
 # =============================================================================
 # GAME PHASE CONSTANTS
@@ -392,7 +392,7 @@ class TournamentExploration:
         # Open claw first
         self.log("Opening claw...")
         self.claw.open()
-        time.sleep(0.2)
+        time.sleep(0.1)
 
         # Reset
         self.cans_found = {}
@@ -447,17 +447,23 @@ class TournamentExploration:
             self._snapshot(f"right ({dist_in}\")")
             if self.abort: return
 
-            # Return to forward
-            self.log(f"  Returning to forward...")
-            self.motor.turn(-scan_angle)
-            time.sleep(TURN_SETTLE)
+            # At last stop: turn directly to face origin (saves a turn!)
+            # After scanning right, we're at +scan_angle from forward
+            # To face origin (180° from forward), turn (180 - scan_angle) more
+            if is_last_stop:
+                turn_to_origin = 180 - scan_angle  # 180 - 60 = 120°
+                self.log(f"  Turning {turn_to_origin}° to face origin (optimized)...")
+                self.motor.turn(turn_to_origin)
+                time.sleep(TURN_SETTLE)
+            else:
+                # Return to forward
+                self.log(f"  Returning to forward...")
+                self.motor.turn(-scan_angle)
+                time.sleep(TURN_SETTLE)
 
         # =====================================================================
-        # RETURN TO ORIGIN
+        # RETURN TO ORIGIN (turn already done at last stop)
         # =====================================================================
-        self.log("--- Turning 180° to face origin ---")
-        self.motor.turn(180)
-        time.sleep(TURN_SETTLE)
         if self.abort: return
 
         self.log(f"--- Driving {RETURN_DIST}\" back to origin ---")
@@ -921,28 +927,26 @@ class TournamentExploration:
 
     def _visual_approach_zone(self, target_color=None):
         """
-        Approach a zone using visual feedback with DISTANCE-BASED stopping.
+        Approach a zone using visual feedback, then BLIND DRIVE to finish.
 
-        Unlike cans, zones are large and stay visible - no blind spot issue.
-        We stop when we're close enough (TARGET_DISTANCE), not when zone disappears.
+        Problem: As near edge enters blind spot, robot sees far edge as "near edge"
+        and keeps driving, overshooting the zone.
 
-        Args:
-            target_color: Preferred zone color. Will fall back to any zone if
-                         target color not visible.
+        Solution: When zone edge is close (~50cm), STOP, center, then blind drive
+        the remaining distance. Same strategy as can approach.
 
         Returns (success, color) when at zone.
         """
         # Zone approach parameters
-        # Now measuring to EDGE of zone (bottom of bbox), not center
-        TARGET_DISTANCE_CM = 20  # Stop when ~8 inches (20cm) from zone edge
+        BLIND_THRESHOLD_CM = 50  # Switch to blind drive when edge is this close
         STEERING_KP = 0.10
         MAX_STEERING = 8
-        CENTER_TOLERANCE = 40
+        CENTER_TOLERANCE = 30  # Must be within 30px of center before blind drive
 
         if target_color:
-            self.log(f"Starting visual approach to {target_color.upper()} zone (stop at {TARGET_DISTANCE_CM}cm)...")
+            self.log(f"Starting visual approach to {target_color.upper()} zone...")
         else:
-            self.log(f"Starting visual approach to zone (stop at {TARGET_DISTANCE_CM}cm)...")
+            self.log(f"Starting visual approach to zone...")
 
         # Reset encoders
         self.motor._init()
@@ -950,8 +954,9 @@ class TournamentExploration:
         self.motor._raven.set_motor_encoder(self.motor._R, 0)
 
         lost_frames = 0
-        max_lost = 10  # More tolerance for zones (they're bigger)
+        max_lost = 10
         last_color = target_color
+        last_horiz_cm = 999
         loop_count = 0
 
         while not self.abort:
@@ -964,7 +969,7 @@ class TournamentExploration:
                 if lost_frames >= max_lost:
                     self.motor.stop()
                     self.log(f"  Zone lost - depositing here")
-                    return True, last_color  # Deposit where we are
+                    return True, last_color
                 time.sleep(0.02)
                 continue
 
@@ -973,24 +978,55 @@ class TournamentExploration:
 
             # Convert to horizontal distance
             horiz_cm = depth_cm * math.cos(math.radians(ANGLE))
+            last_horiz_cm = horiz_cm
 
-            # DISTANCE-BASED STOP: Are we close enough?
-            if horiz_cm <= TARGET_DISTANCE_CM:
+            # BLIND DRIVE THRESHOLD: When close enough, stop and center
+            if horiz_cm <= BLIND_THRESHOLD_CM:
                 self.motor.stop()
-                self.log(f"  ARRIVED at {color} zone ({horiz_cm:.0f}cm horizontal)")
-                return True, color
+                self.log(f"  Zone edge at {horiz_cm:.0f}cm - CENTERING then blind drive...")
 
-            # Visual steering
+                # Center on zone before blind drive
+                center_attempts = 0
+                while abs(x_offset) > CENTER_TOLERANCE and center_attempts < 30:
+                    center_attempts += 1
+                    turn_amount = -x_offset * 0.03
+                    turn_amount = max(-6, min(6, turn_amount))
+                    if abs(turn_amount) < 1:
+                        turn_amount = 1 if x_offset < 0 else -1
+                    self.motor.turn(turn_amount)
+                    time.sleep(0.08)
+
+                    # Re-detect
+                    color, depth_cm, x_offset = self._fast_detect_zone(target_color)
+                    if depth_cm is None:
+                        break
+                    horiz_cm = depth_cm * math.cos(math.radians(ANGLE))
+                    last_horiz_cm = horiz_cm
+                    last_color = color
+
+                # Calculate blind drive distance
+                # Drive to where zone edge was + 5cm margin into the zone
+                blind_drive_cm = last_horiz_cm + 5
+                blind_drive_in = blind_drive_cm / 2.54
+                blind_drive_in = max(3.0, min(20.0, blind_drive_in))  # Clamp 3-20"
+
+                self.log(f"  CENTERED - blind driving {blind_drive_in:.1f}\" into zone")
+                self.motor.move(blind_drive_in)
+                time.sleep(0.1)
+
+                return True, last_color
+
+            # Visual steering (far from zone)
             steering = -x_offset * STEERING_KP
             steering = max(-MAX_STEERING, min(MAX_STEERING, steering))
 
-            # Speed based on distance (slow down as we approach)
-            if horiz_cm > 80:
-                speed = 30
-            elif horiz_cm > 50:
-                speed = 22
+            # Speed based on distance
+            if horiz_cm > 100:
+                speed = 35
+            elif horiz_cm > 70:
+                speed = 25
             else:
-                speed = 15  # Slow for final approach
+                speed = 18
 
             left_speed = max(0, min(100, speed - steering))
             right_speed = max(0, min(100, speed + steering))
