@@ -1221,25 +1221,41 @@ class TournamentExploration:
 
     def _search_for_zone(self, target_color):
         """
-        Search for a zone by surveying. Similar to can search but looks for zones.
-        Returns True if zone found in view, False if not found after survey.
+        Search for a zone by surveying ±30°.
+
+        Survey pattern: center → right 30° → left 60° (to -30°) → right 30° (back to center)
+        If zone found, robot stays pointing at it (doesn't return to center).
+
+        Returns True if zone found and robot is facing it, False otherwise.
         """
-        self.log(f"Searching for {target_color.upper()} zone (prefer matching, accept any)...")
+        self.log(f"Searching for {target_color.upper()} zone...")
 
-        # First check current view (prefer target color, accept any)
-        color, depth_cm, x_offset = self._fast_detect_zone(target_color)
-        if depth_cm is not None:
-            self.log(f"  Found {color.upper()} zone at {depth_cm:.0f}cm!")
-            return True
+        # Track cumulative angle so we know where we are
+        current_angle = 0
 
-        # Survey left/right to find zone
-        for angle in [-30, 60, -60, 90, -90]:
-            self.motor.turn(angle)
-            time.sleep(0.15)
+        # Survey positions: center, right, left
+        survey_sequence = [
+            (0, "center"),      # Look where we are
+            (30, "right"),      # Turn right 30°
+            (-60, "left"),      # Turn left 60° (now at -30° from start)
+        ]
+
+        for turn_amount, direction in survey_sequence:
+            if turn_amount != 0:
+                self.motor.turn(turn_amount)
+                current_angle += turn_amount
+                time.sleep(0.15)
+
             color, depth_cm, x_offset = self._fast_detect_zone(target_color)
             if depth_cm is not None:
-                self.log(f"  Found {color.upper()} zone at {depth_cm:.0f}cm!")
+                self.log(f"  Found {color.upper()} zone at {depth_cm:.0f}cm ({direction})!")
+                # Robot is now facing the zone - don't turn back!
                 return True
+
+        # No zone found - return to center before giving up
+        if current_angle != 0:
+            self.motor.turn(-current_angle)
+            time.sleep(0.1)
 
         self.log("  No zone found in survey")
         return False
@@ -1365,33 +1381,44 @@ class TournamentExploration:
             self._remove_can_from_map(grabbed_color)
 
             # =====================================================
-            # STEP 3: FIND TARGET ZONE
+            # STEP 3: FIND TARGET ZONE (simplified - like final_test.py)
+            # =====================================================
+            # Key insight: After grabbing a can, zones are BEHIND us
+            # (we drove TOWARD the can, AWAY from zones)
+            # So: 180° turn, then visually search for zone
             # =====================================================
             self.log("--- STEP 3: Finding zone ---")
-            zone_color, zone_data = self._find_target_zone(grabbed_color)
 
-            if zone_data is not None:
-                # Navigate toward known zone
-                turn_angle = self._angle_to_target(zone_data['world_x'], zone_data['world_y'])
-                self.log(f"  Turning {turn_angle:.0f}° toward {zone_color} zone")
-                if abs(turn_angle) > 5:
-                    self.motor.turn(turn_angle)
-                    time.sleep(0.15)
+            # Turn 180° - zones are behind us after grabbing
+            self.log("  Turning 180° to face zone direction...")
+            self.motor.turn(180)
+            time.sleep(0.3)
 
-                # Drive partway
-                zone_dist = math.sqrt((zone_data['world_x'] - self.pos_x)**2 +
-                                     (zone_data['world_y'] - self.pos_y)**2)
-                drive_dist = max(0, zone_dist - 24)
-                if drive_dist > 6:
-                    self.log(f"  Driving {drive_dist:.0f}\" toward zone")
-                    self.motor.move(drive_dist)
-                    self._update_pos(drive_dist)
-                    self._update_map()
+            # Survey for zone (prefer matching color, accept any)
+            zone_found = self._search_for_zone(grabbed_color)
 
-            # Look for zone
-            if not self._search_for_zone(grabbed_color):
-                # No zone visible - just release here and continue
-                self.log("  No zone found - releasing can here")
+            # If not found, move forward and try again (up to 32")
+            if not zone_found:
+                self.log("  No zone visible - searching forward...")
+                for search_step in range(4):  # Max 4 x 8" = 32"
+                    # Check blue safety before moving
+                    is_safe, blue_dist = self._check_blue_safe()
+                    if not is_safe:
+                        self.log(f"  Blue line at {blue_dist*100:.0f}cm - stopping search")
+                        break
+
+                    self.log(f"  Moving forward 8\" (step {search_step + 1}/4)...")
+                    self.motor.move(8)
+                    self._update_pos(8)
+                    time.sleep(0.2)
+
+                    zone_found = self._search_for_zone(grabbed_color)
+                    if zone_found:
+                        break
+
+            if not zone_found:
+                # No zone found after searching - just release here
+                self.log("  No zone found after search - releasing can here")
                 self.claw.open()
                 time.sleep(0.2)
                 self.motor.move(-6)  # Back up
