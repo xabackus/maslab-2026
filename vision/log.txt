@@ -36,11 +36,24 @@ CLAW_CLOSE_POSITION = 80       # Servo degrees for closed (-90 to 90)
 CLAW_REACH_INCHES = 8          # How far claw extends from robot front
 
 # =============================================================================
-# LIFT STEPPER CONFIGURATION (CH5 powers Adafruit HAT, stepper on M3/M4)
+# LIFT STEPPER CONFIGURATION (CH5 powers Adafruit HAT, stepper1 = M1/M2)
 # =============================================================================
-LIFT_STEPS = 500               # Number of stepper steps for full lift
-LIFT_STEP_DELAY = 0.05         # Delay between steps (smaller = faster)
-CAN_HEIGHT_INCHES = 4.5        # Height of one can
+# Lead screw calibration (T8 lead screw: 8mm pitch = 0.8cm per revolution)
+LEAD_SCREW_CM_PER_REV = 0.8    # T8 lead screw moves 0.8cm per full turn
+STEPPER_STEPS_PER_REV = 200    # Standard stepper motor = 200 steps/revolution
+
+# Height measurements (in cm) - MEASURE YOUR ROBOT!
+LIFT_START_HEIGHT_CM = 5.3     # Claw height when fully down (cm from ground)
+LIFT_CAN_HEIGHT_CM = 12.3      # Claw height needed to clear a can (cm)
+LIFT_MARGIN_CM = 1.0           # Extra margin for safety (cm)
+
+# Calculated: lift distance = (12.3 - 5.3) + 1.0 = 8.0 cm
+# Calculated: steps = (8.0 / 0.8) * 200 = 2000 steps
+# You can override LIFT_STEPS if the calculation doesn't match your hardware:
+# LIFT_STEPS = 2000            # Uncomment to override calculated value
+
+LIFT_STEP_DELAY = 0.003        # Faster! 0.003s delay = ~6s for 2000 steps
+CAN_HEIGHT_INCHES = 4.5        # Height of one can (for reference)
 
 # =============================================================================
 # APPROACH SPEEDS
