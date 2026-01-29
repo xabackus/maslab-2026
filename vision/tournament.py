@@ -3,10 +3,10 @@ MASLAB 2026 Tournament - Exploration Phase
 
 EXPLORATION (Linear 3-stop pattern):
     1. Snapshot forward (at origin)
-    2. Drive 2'9" → snapshot forward → scan left/right (at 33")
-    3. Drive 2'9" → snapshot forward → scan left/right (at 66")
-    4. Drive 2'9" → snapshot forward → scan left/right (at 99")
-    5. Turn 180°, drive 99" back to origin
+    2. Drive 2'6" → snapshot forward → scan left/right (at 30")
+    3. Drive 2'6" → snapshot forward → scan left/right (at 60")
+    4. Drive 2'6" → snapshot forward → scan left/right (at 90")
+    5. Turn 180°, drive 90" back to origin
     6. Turn 180° to face the board
     7. Correct heading to exactly 0°
 
@@ -36,9 +36,9 @@ from motor import Motor
 # =============================================================================
 # LINEAR EXPLORATION CONSTANTS (all distances in inches)
 # =============================================================================
-STEP_DIST = 33            # Distance per step: 2ft 9in
+STEP_DIST = 30            # Distance per step: 2ft 6in
 NUM_STEPS = 3             # Number of forward steps
-RETURN_DIST = 99          # Return distance: 3 steps × 33in
+RETURN_DIST = 90          # Return distance: 7ft 6in
 SCAN_PAUSE = 0.3          # Pause time for snapshot (reduced for speed)
 TURN_SETTLE = 0.15        # Settle time after turn (reduced for speed)
 
@@ -327,9 +327,9 @@ class TournamentExploration:
         """
         LINEAR 3-STOP EXPLORATION:
         1. Snapshot forward (at origin)
-        2. Drive 2'9" → snapshot forward → scan left/right
-        3. Repeat for 3 stops total (at 33", 66", 99")
-        4. Turn 180°, drive 99" back to origin
+        2. Drive 2'6" → snapshot forward → scan left/right
+        3. Repeat for 3 stops total (at 30", 60", 90")
+        4. Turn 180°, drive 90" back to origin
         5. Turn 180° to face the board
         6. Correct heading to exactly 0°
         """
