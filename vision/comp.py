@@ -29,6 +29,7 @@ from config import (
     BLIND_SPOT_DEPTH_CM, FAST_APPROACH_THRESHOLD_CM,
     SLOW_APPROACH_SPEED, FAST_APPROACH_SPEED, BLIND_DRIVE_SPEED,
     LOST_CAN_BLIND_DRIVE_INCHES, BLUE_SAFETY_DISTANCE_M,
+    BLUE_CROSSING_MARGIN_INCHES,
     FAST_START_INCHES, SEARCH_FORWARD_INCHES, SEARCH_FORWARD_INCHES_SUBSEQUENT,
     BACKUP_AFTER_GRAB_INCHES, BACKUP_AFTER_DEPOSIT_INCHES,
     CAMERA_TO_FRONT_OFFSET_INCHES,
@@ -109,6 +110,7 @@ class SimpleAutonomous:
         self.cans_collected = 0
         self.locked_can_color = None
         self.locked_can_depth_cm = None
+        self.locked_can_x_offset = None
         self.last_survey = None
 
         print("[INIT] Ready!")
@@ -364,103 +366,227 @@ class SimpleAutonomous:
         return None
 
     # =========================================================================
-    # PHASE 2: APPROACH
+    # PHASE 2: APPROACH (from final_test.py _approach_unified)
     # =========================================================================
 
     def _approach(self, target_color=None):
-        """Visual approach to can."""
-        self.log("APPROACH: Starting...", level="APPROACH")
+        """
+        UNIFIED APPROACH: Align → Fast/Slow visual drive → Blind finish
+        Copied from final_test.py _approach_unified (without stacking logic)
 
+        Speed based on distance:
+          - Far (>40cm):  FAST speed (60) with visual steering
+          - Close (<40cm): SLOW speed (20) with visual steering
+          - Blind (<35cm): Fixed 7.48in blind drive
+        """
+        self.log("=" * 50, level="APPROACH")
+        self.log(f"APPROACH: Starting unified approach", level="APPROACH")
+        self.log(f"  target_color: {target_color or 'any'}", level="APPROACH")
+        self.log(f"  FAST threshold: >{FAST_APPROACH_THRESHOLD_CM}cm → speed {FAST_APPROACH_SPEED}", level="APPROACH")
+        self.log(f"  SLOW threshold: <{FAST_APPROACH_THRESHOLD_CM}cm → speed {SLOW_APPROACH_SPEED}", level="APPROACH")
+        self.log(f"  BLIND threshold: <{BLIND_SPOT_DEPTH_CM}cm → {LOST_CAN_BLIND_DRIVE_INCHES}in", level="APPROACH")
+        self.log("=" * 50, level="APPROACH")
+
+        # Constants (from final_test.py)
+        STEERING_KP = 0.10
+        MAX_STEERING = 8
+        MAX_LOST_FRAMES = 5
+        VISUAL_HEADING_KP = 0.01     # Encoder correction (gentler than blind)
+        MAX_ENCODER_CORRECTION = 3
+
+        # Step 1: Align to can
+        self.log("APPROACH STEP 1: Aligning to can...", level="APPROACH")
         can = self._align_to_can(target_color)
         if can is None:
-            self.log("APPROACH: Align failed", level="ERROR")
+            self.log("APPROACH: Align FAILED - no can found", level="ERROR")
             return False
 
+        depth_cm = can.depth_m * 100
+        self.log(f"APPROACH: Aligned! Can at {depth_cm:.0f}cm ({depth_cm/2.54:.1f}in)", level="APPROACH")
+        self.log_state()
+
+        # Step 2: Check blue blocking (from final_test.py)
+        self.log("APPROACH STEP 2: Checking blue blocking...", level="APPROACH")
+        img, dets, blues = self.frame()
+        if blues:
+            blind_m = LOST_CAN_BLIND_DRIVE_INCHES / 39.37
+            margin_m = BLUE_CROSSING_MARGIN_INCHES / 39.37
+            for b in blues:
+                if 0 < b.depth_m:
+                    total_travel = can.depth_m + blind_m
+                    allowed = b.depth_m + margin_m
+                    self.log(f"  Blue @ {b.depth_m*100:.0f}cm, allowed travel: {allowed*100:.0f}cm", level="APPROACH")
+                    if total_travel > allowed:
+                        self.log(f"APPROACH: BLOCKED by blue! travel={total_travel*100:.0f}cm > allowed={allowed*100:.0f}cm", level="ERROR")
+                        return False
+        self.log("APPROACH: No blue blocking", level="APPROACH")
+
+        # Step 3: Visual approach loop
+        self.log("APPROACH STEP 3: Starting visual approach loop...", level="APPROACH")
         self.motor._init()
+        self._reset_encoders("APPROACH_START")
+
         lost_frames = 0
         loop_count = 0
 
-        while not self.abort:
+        while True:
             loop_count += 1
+            if self.abort:
+                self.motor.stop()
+                self.log("APPROACH: Aborted by user", level="WARN")
+                return False
+
             img, dets, blues = self.frame()
             if img is None:
                 self.motor.stop()
+                self.log("APPROACH: No frame!", level="ERROR")
                 return False
 
-            self._display(img, dets, blues, f"APPROACH {loop_count}")
+            self._display(img, dets, blues, f"APPROACH loop {loop_count}")
 
-            can = get_best_can(dets, target_color)
+            # Find can (prefer target color)
+            can = None
+            if target_color:
+                for d in dets:
+                    if d.is_can and target_color in d.class_name and d.depth_m > 0:
+                        can = d
+                        break
+            if can is None:
+                can = get_best_can(dets)
 
+            # Handle lost can
             if can is None or can.depth_m <= 0:
                 lost_frames += 1
-                if lost_frames >= 5:
+                self.log(f"APPROACH: Can lost frame {lost_frames}/{MAX_LOST_FRAMES}", level="WARN")
+                if lost_frames >= MAX_LOST_FRAMES:
                     self.motor.stop()
-                    self.log("APPROACH: Lost can - blind drive", level="APPROACH")
+                    self.log("APPROACH: Can lost - triggering BLIND DRIVE", level="APPROACH")
+                    self._log_encoders("BEFORE_LOST_BLIND")
                     return self._blind_drive(LOST_CAN_BLIND_DRIVE_INCHES)
                 time.sleep(0.03)
                 continue
 
             lost_frames = 0
             depth_cm = can.depth_m * 100
+            depth_in = depth_cm / 2.54
             x_offset = can.center[0] - FRAME_WIDTH // 2
-            self.locked_can_depth_cm = depth_cm
 
+            # Update locked can info
+            self.locked_can_depth_cm = depth_cm
+            self.locked_can_x_offset = x_offset
+
+            # Check if at blind spot threshold
             if depth_cm <= BLIND_SPOT_DEPTH_CM:
-                if abs(x_offset) > 40:
-                    steering = -x_offset * 0.10
-                    steering = max(-8, min(8, steering))
-                    self.motor._raven.set_motor_speed_factor(self.motor._L, SLOW_APPROACH_SPEED - steering, reverse=True)
-                    self.motor._raven.set_motor_speed_factor(self.motor._R, SLOW_APPROACH_SPEED + steering, reverse=False)
+                BLIND_CENTER_TOLERANCE = 40  # pixels
+                if abs(x_offset) > BLIND_CENTER_TOLERANCE:
+                    # Not centered - keep steering
+                    self.log(f"APPROACH: Near blind spot but not centered (offset={x_offset:+d}px), adjusting...", level="APPROACH")
+                    steering = -x_offset * STEERING_KP
+                    steering = max(-MAX_STEERING, min(MAX_STEERING, steering))
+                    left_speed = max(0, min(100, SLOW_APPROACH_SPEED - steering))
+                    right_speed = max(0, min(100, SLOW_APPROACH_SPEED + steering))
+                    self.motor._raven.set_motor_speed_factor(self.motor._L, left_speed, reverse=True)
+                    self.motor._raven.set_motor_speed_factor(self.motor._R, right_speed, reverse=False)
                     time.sleep(0.03)
                     continue
 
+                # Centered - proceed with blind drive
                 self.motor.stop()
-                self.log(f"APPROACH: Blind spot ({depth_cm:.0f}cm)", level="APPROACH")
-                return self._blind_drive(LOST_CAN_BLIND_DRIVE_INCHES)
+                self.log("=" * 40, level="BLIND")
+                self.log(f"APPROACH: At BLIND SPOT ({depth_cm:.0f}cm), CENTERED (offset={x_offset:+d}px)", level="BLIND")
+                self._log_encoders("AT_BLIND_SPOT")
 
-            speed = SLOW_APPROACH_SPEED if depth_cm <= FAST_APPROACH_THRESHOLD_CM else FAST_APPROACH_SPEED
-            steering = -x_offset * 0.10
-            steering = max(-8, min(8, steering))
+                # Calculate max blind drive based on blue (from final_test.py)
+                max_blind_inches = None
+                margin_m = BLUE_CROSSING_MARGIN_INCHES / 39.37
+                if blues:
+                    for b in blues:
+                        if 0 < b.depth_m:
+                            allowed_total_m = b.depth_m + margin_m
+                            max_travel_m = allowed_total_m - can.depth_m
+                            max_travel_inches = max_travel_m * 39.37
+                            self.log(f"  Blue @ {b.depth_m*100:.0f}cm + 12in margin = {allowed_total_m*100:.0f}cm allowed", level="BLIND")
+                            self.log(f"  Can @ {can.depth_m*100:.0f}cm, max_blind = {max_travel_inches:.1f}in", level="BLIND")
+                            if max_travel_inches < 1:
+                                self.log("APPROACH: Blue too close - can't blind drive", level="ERROR")
+                                return False
+                            if max_blind_inches is None or max_travel_inches < max_blind_inches:
+                                max_blind_inches = max_travel_inches
 
-            left_speed = max(0, min(100, speed - steering))
-            right_speed = max(0, min(100, speed + steering))
+                self.log(f"APPROACH: Starting BLIND DRIVE ({LOST_CAN_BLIND_DRIVE_INCHES}in)", level="BLIND")
+                self.log("=" * 40, level="BLIND")
+                time.sleep(0.1)
+                return self._blind_drive(LOST_CAN_BLIND_DRIVE_INCHES, max_distance_inches=max_blind_inches)
+
+            # Determine speed based on distance
+            if depth_cm <= FAST_APPROACH_THRESHOLD_CM:
+                speed = SLOW_APPROACH_SPEED
+                mode = "SLOW"
+            else:
+                speed = FAST_APPROACH_SPEED
+                mode = "FAST"
+
+            # Visual steering
+            steering = -x_offset * STEERING_KP
+            steering = max(-MAX_STEERING, min(MAX_STEERING, steering))
+
+            # Encoder correction (from final_test.py)
+            left_counts = abs(self.motor._raven.get_motor_encoder(self.motor._L))
+            right_counts = abs(self.motor._raven.get_motor_encoder(self.motor._R))
+            encoder_diff = right_counts - left_counts
+            encoder_correction = encoder_diff * VISUAL_HEADING_KP
+            encoder_correction = max(-MAX_ENCODER_CORRECTION, min(MAX_ENCODER_CORRECTION, encoder_correction))
+
+            # Combine: encoder correction + visual steering
+            left_speed = speed + encoder_correction - steering
+            right_speed = speed - encoder_correction + steering
+            left_speed = max(0, min(100, left_speed))
+            right_speed = max(0, min(100, right_speed))
 
             self.motor._raven.set_motor_speed_factor(self.motor._L, left_speed, reverse=True)
             self.motor._raven.set_motor_speed_factor(self.motor._R, right_speed, reverse=False)
 
+            # Log every 10 loops
             if loop_count % 10 == 0:
-                self.log(f"APPROACH: {depth_cm:.0f}cm, offset={x_offset:+d}px", level="APPROACH")
+                centered = "CENTERED" if abs(x_offset) < 30 else f"off {x_offset:+d}px"
+                self.log(f"APPROACH [{mode}]: {depth_cm:.0f}cm ({depth_in:.1f}in) | {centered} | "
+                         f"enc:{encoder_diff:+.0f} | L:{left_speed:.0f} R:{right_speed:.0f}", level="APPROACH")
 
             time.sleep(0.03)
 
-        self.motor.stop()
-        return False
-
     # =========================================================================
-    # PHASE 2B: BLIND DRIVE
+    # PHASE 2B: BLIND DRIVE (from final_test.py _do_blind_drive)
     # =========================================================================
 
-    def _blind_drive(self, distance_inches):
+    def _blind_drive(self, distance_inches, max_distance_inches=None):
         """
-        Drive forward using encoders only.
-        Includes stuck detection and speed boost recovery.
-        """
-        self.log(f"BLIND: {distance_inches:.2f}in at speed {BLIND_DRIVE_SPEED}...", level="BLIND")
+        Drive straight forward using encoders with heading correction.
+        Includes timeout and stuck detection. From final_test.py.
 
+        Args:
+            distance_inches: Target distance to drive
+            max_distance_inches: Hard limit (e.g., based on blue distance). Won't exceed this.
+        """
+        # Apply max limit if specified (from final_test.py)
+        if max_distance_inches is not None and distance_inches > max_distance_inches:
+            self.log(f"BLIND: Limiting {distance_inches:.2f}in to {max_distance_inches:.2f}in (blue limit)")
+            distance_inches = max_distance_inches
+
+        self.log(f"BLIND: Starting {distance_inches:.2f}in drive at speed {BLIND_DRIVE_SPEED}...")
         target_counts = distance_inches * COUNTS_PER_INCH
 
         # Timeout and stuck detection config (from final_test.py)
-        TIMEOUT_SEC = 5.0           # Hard timeout
-        STARTUP_GRACE_SEC = 0.5     # Let voltage recover before checking stuck
-        STUCK_THRESHOLD_SEC = 0.3   # No movement for this long = stuck
+        TIMEOUT_SEC = 5.0              # Hard timeout
+        STARTUP_GRACE_SEC = 0.5        # Let voltage recover before checking stuck
+        STUCK_THRESHOLD_SEC = 0.3      # No movement for this long = stuck
 
         self.motor._init()
-        self.motor._raven.set_motor_encoder(self.motor._L, 0)
-        self.motor._raven.set_motor_encoder(self.motor._R, 0)
+        self._reset_encoders("BLIND_START")
 
         start_time = time.time()
         last_progress_time = start_time
         last_counts = 0
+        log_interval = 0
         current_speed = BLIND_DRIVE_SPEED
 
         while True:
@@ -473,48 +599,63 @@ class SimpleAutonomous:
             # Hard timeout
             if elapsed > TIMEOUT_SEC:
                 self.motor.stop()
-                self.log(f"BLIND: TIMEOUT after {elapsed:.1f}s", level="WARN")
+                self.log(f"BLIND: TIMEOUT after {elapsed:.1f}s - aborting", level="WARN")
                 return False
 
-            left = abs(self.motor._raven.get_motor_encoder(self.motor._L))
-            right = abs(self.motor._raven.get_motor_encoder(self.motor._R))
-            avg = (left + right) / 2
+            left_counts = abs(self.motor._raven.get_motor_encoder(self.motor._L))
+            right_counts = abs(self.motor._raven.get_motor_encoder(self.motor._R))
+            avg_counts = (left_counts + right_counts) / 2
 
-            if avg >= target_counts:
+            if avg_counts >= target_counts:
                 break
 
             # Stuck detection (after startup grace period)
             if elapsed > STARTUP_GRACE_SEC:
-                if avg > last_counts + 10:
+                if avg_counts > last_counts + 10:
                     # Making progress
                     last_progress_time = time.time()
-                    last_counts = avg
+                    last_counts = avg_counts
                 elif time.time() - last_progress_time > STUCK_THRESHOLD_SEC:
                     # Stuck - try higher speed
                     if current_speed < 30:
                         current_speed = min(current_speed + 10, 30)
-                        self.log(f"BLIND: Stuck! Boosting to {current_speed}", level="WARN")
+                        self.log(f"BLIND: Stuck detected, boosting speed to {current_speed}", level="WARN")
                         last_progress_time = time.time()
                     else:
                         self.motor.stop()
-                        actual_in = avg / COUNTS_PER_INCH
-                        self.log(f"BLIND: STUCK at {actual_in:.1f}in - giving up", level="WARN")
+                        self.log(f"BLIND: STUCK at {avg_counts / COUNTS_PER_INCH:.1f}in - can't recover", level="WARN")
                         return False
 
-            # Heading correction
-            diff = right - left
-            correction = diff * HEADING_KP
-            correction = max(-5, min(5, correction))
+            # Encoder correction to drive straight
+            encoder_diff = right_counts - left_counts
+            encoder_correction = encoder_diff * HEADING_KP
+            encoder_correction = max(-5, min(5, encoder_correction))
 
-            self.motor._raven.set_motor_speed_factor(self.motor._L, current_speed + correction, reverse=True)
-            self.motor._raven.set_motor_speed_factor(self.motor._R, current_speed - correction, reverse=False)
+            left_speed = max(0, min(100, current_speed + encoder_correction))
+            right_speed = max(0, min(100, current_speed - encoder_correction))
+
+            self.motor._raven.set_motor_speed_factor(self.motor._L, left_speed, reverse=True)
+            self.motor._raven.set_motor_speed_factor(self.motor._R, right_speed, reverse=False)
+
+            # Log every ~20 iterations
+            log_interval += 1
+            if log_interval >= 20:
+                progress_in = avg_counts / COUNTS_PER_INCH
+                self.log(f"BLIND: {progress_in:.1f}/{distance_inches:.1f}in | L={left_counts} R={right_counts} speed={current_speed}")
+                log_interval = 0
+
             time.sleep(0.01)
 
         self.motor.stop()
 
-        # Final report
-        actual_in = avg / COUNTS_PER_INCH
-        self.log(f"BLIND: Complete {actual_in:.2f}in in {elapsed:.1f}s", level="BLIND")
+        # Final encoder reading
+        elapsed = time.time() - start_time
+        left_final = abs(self.motor._raven.get_motor_encoder(self.motor._L))
+        right_final = abs(self.motor._raven.get_motor_encoder(self.motor._R))
+        actual_inches = (left_final + right_final) / 2 / COUNTS_PER_INCH
+        drift = abs(right_final - left_final)
+
+        self.log(f"BLIND: Complete {actual_inches:.2f}in in {elapsed:.1f}s | L={left_final} R={right_final} drift={drift}")
         return True
 
     # =========================================================================
@@ -597,30 +738,52 @@ class SimpleAutonomous:
         return self._approach_zone(color)
 
     # =========================================================================
-    # PHASE 5B: APPROACH ZONE
+    # PHASE 5B: APPROACH ZONE (from final_test.py)
     # =========================================================================
 
     def _approach_zone(self, color):
-        """Visual approach to zone."""
+        """
+        Visual approach to zone with precision mode for yellow.
+        From final_test.py - includes loop counter, re-alignment, speed control.
+        """
         is_yellow = (color == 'yellow')
+
+        # Constants (from final_test.py)
+        STEERING_KP = 0.10
+        MAX_STEERING = 6
+        MIN_DRIVE_SPEED = 12
 
         if is_yellow:
             DRIVE_SPEED = 12
-            TARGET_DISTANCE = 1.0
-            self.log("ZONE: Yellow - precision mode", level="ZONE")
+            TARGET_DISTANCE = 1.0          # Stop at edge (9cm diagonal)
+            CENTER_TOLERANCE = 30          # Tighter for small zone
+            self.log("ZONE: Yellow - precision mode (9cm target)", level="ZONE")
         else:
             DRIVE_SPEED = 20
             TARGET_DISTANCE = 3.0
+            CENTER_TOLERANCE = 40
 
         self.motor._init()
         target_name = f"{color}_zone"
 
-        while not self.abort:
+        # Pre-alignment for yellow (from final_test.py)
+        if is_yellow:
+            self.log("YELLOW: Pre-aligning to zone center...", level="ZONE")
+            self._align_to_zone(color, tolerance=CENTER_TOLERANCE)
+
+        loop_count = 0
+        while True:
+            loop_count += 1
+            if self.abort:
+                self.motor.stop()
+                return False
+
             img, dets, blues = self.frame()
             if img is None:
                 self.motor.stop()
                 return True
 
+            # Find zone
             zone = None
             for d in dets:
                 if d.is_zone and d.class_name == target_name and d.depth_m > 0:
@@ -632,28 +795,101 @@ class SimpleAutonomous:
                 self.log("ZONE: Lost - depositing here", level="WARN")
                 return True
 
-            safe, _ = blue_safe(blues)
-            if not safe:
-                self.motor.stop()
-                return True
+            # Blue safety
+            if blues:
+                safe, _ = blue_safe(blues)
+                if not safe:
+                    self.motor.stop()
+                    return True
 
-            horiz_cm = get_horizontal_distance(zone.depth_m * 100)
-            horiz_in = horiz_cm / 2.54 - CAMERA_TO_FRONT_OFFSET_INCHES
+            # Calculate distance
+            depth_m = zone.depth_m
+            horiz_cm = get_horizontal_distance(depth_m * 100)
+            horiz_in = horiz_cm / 2.54
+            robot_front_in = horiz_in - CAMERA_TO_FRONT_OFFSET_INCHES
 
-            if horiz_in <= TARGET_DISTANCE:
-                self.motor.stop()
-                self.log(f"ZONE: Arrived ({horiz_in:.1f}in)", level="ZONE")
-                return True
-
+            # Visual steering
             x_offset = zone.center[0] - FRAME_WIDTH // 2
-            steering = -x_offset * 0.10
-            steering = max(-6, min(6, steering))
 
-            self.motor._raven.set_motor_speed_factor(self.motor._L, DRIVE_SPEED - steering, reverse=True)
-            self.motor._raven.set_motor_speed_factor(self.motor._R, DRIVE_SPEED + steering, reverse=False)
+            # Yellow zone: periodic re-alignment (from final_test.py)
+            if is_yellow and abs(x_offset) > CENTER_TOLERANCE:
+                if loop_count % 20 == 0:
+                    self.motor.stop()
+                    self.log(f"YELLOW: Off-center ({x_offset:+d}px), re-aligning...", level="ZONE")
+                    self._align_to_zone(color, tolerance=CENTER_TOLERANCE)
+                    continue
+
+            # Check if close enough
+            if robot_front_in <= TARGET_DISTANCE:
+                self.motor.stop()
+                if is_yellow:
+                    self.log(f"YELLOW ZONE: Arrived at edge ({robot_front_in:.1f}in) - PRECISION!", level="ZONE")
+                else:
+                    self.log(f"ZONE: Arrived ({robot_front_in:.1f}in)", level="ZONE")
+                return True
+
+            steering = -x_offset * STEERING_KP
+            steering = max(-MAX_STEERING, min(MAX_STEERING, steering))
+
+            # Speed based on distance error (from final_test.py)
+            error = robot_front_in - TARGET_DISTANCE
+            base_speed = max(MIN_DRIVE_SPEED, min(DRIVE_SPEED, error * 2))
+
+            left_speed = max(0, min(100, base_speed - steering))
+            right_speed = max(0, min(100, base_speed + steering))
+
+            self.motor._raven.set_motor_speed_factor(self.motor._L, left_speed, reverse=True)
+            self.motor._raven.set_motor_speed_factor(self.motor._R, right_speed, reverse=False)
+
+            # Log for yellow (more verbose)
+            if is_yellow and loop_count % 15 == 0:
+                self.log(f"YELLOW: {robot_front_in:.1f}in away, offset={x_offset:+d}px, speed={base_speed:.0f}", level="ZONE")
+
             time.sleep(0.05)
 
         self.motor.stop()
+        return False
+
+    def _align_to_zone(self, color, tolerance=40):
+        """
+        Align robot to center on a zone (from final_test.py).
+        Used for precision approach to small yellow zone.
+        """
+        self.log(f"ALIGN ZONE: Centering on {color}_zone...", level="ZONE")
+        MAX_ATTEMPTS = 8
+        target_name = f"{color}_zone"
+
+        for attempt in range(MAX_ATTEMPTS):
+            img, dets, _ = self.frame()
+            if img is None:
+                return False
+
+            zone = None
+            for d in dets:
+                if d.is_zone and d.class_name == target_name and d.depth_m > 0:
+                    zone = d
+                    break
+
+            if zone is None:
+                self.log("ALIGN ZONE: Zone lost", level="WARN")
+                return False
+
+            x_offset = zone.center[0] - FRAME_WIDTH // 2
+
+            if abs(x_offset) <= tolerance:
+                self.log(f"ALIGN ZONE: Centered (offset {x_offset:+d}px)", level="ZONE")
+                return True
+
+            turn_deg = -x_offset * 0.05
+            turn_deg = max(-15, min(15, turn_deg))
+            try:
+                self.motor.turn(turn_deg)
+            except Exception as e:
+                self.log(f"ALIGN ZONE: Turn error: {e}", level="ERROR")
+                return False
+            time.sleep(0.15)
+
+        self.log("ALIGN ZONE: Max attempts reached", level="WARN")
         return False
 
     # =========================================================================
