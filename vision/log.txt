@@ -39,7 +39,7 @@ CLAW_REACH_INCHES = 8          # How far claw extends from robot front
 # LIFT STEPPER CONFIGURATION (CH5 powers Adafruit HAT, stepper on M3/M4)
 # =============================================================================
 LIFT_STEPS = 500               # Number of stepper steps for full lift
-LIFT_STEP_DELAY = 0.02         # Delay between steps (smaller = faster)
+LIFT_STEP_DELAY = 0.05         # Delay between steps (smaller = faster)
 CAN_HEIGHT_INCHES = 4.5        # Height of one can
 
 # =============================================================================
