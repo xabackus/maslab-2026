@@ -1063,10 +1063,11 @@ class TournamentExploration:
                     last_color = color
 
                 # Calculate blind drive distance
-                # Drive to where zone edge was + 5cm margin into the zone
-                blind_drive_cm = last_horiz_cm + 5
+                # Drive to where zone edge was + 20cm margin into the zone
+                # (zones are short, their edge enters blind spot earlier than expected)
+                blind_drive_cm = last_horiz_cm + 20
                 blind_drive_in = blind_drive_cm / 2.54
-                blind_drive_in = max(3.0, min(20.0, blind_drive_in))  # Clamp 3-20"
+                blind_drive_in = max(3.0, min(25.0, blind_drive_in))  # Clamp 3-25"
 
                 self.log(f"  CENTERED - blind driving {blind_drive_in:.1f}\" into zone")
                 self.motor.move(blind_drive_in)
