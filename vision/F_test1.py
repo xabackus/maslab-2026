@@ -28,13 +28,15 @@ All constants tunable via log.txt
 import cv2
 import time
 import math
+import numpy as np
 from config import (
     FRAME_WIDTH, ANGLE,
     MOVE_MAX_SPEED, WHEEL_DIAMETER_INCHES, ENCODER_COUNTS_PER_REV, HEADING_KP,
     BLIND_SPOT_DEPTH_CM, FAST_APPROACH_THRESHOLD_CM,
     SLOW_APPROACH_SPEED, FAST_APPROACH_SPEED, BLIND_DRIVE_SPEED,
     LOST_CAN_BLIND_DRIVE_INCHES, BLUE_CROSSING_MARGIN_INCHES, BLUE_SAFETY_DISTANCE_M,
-    FAST_START_INCHES, SEARCH_FORWARD_INCHES, MAX_CANS_TO_COLLECT,
+    FAST_START_INCHES, SEARCH_FORWARD_INCHES, SEARCH_FORWARD_INCHES_SUBSEQUENT,
+    MAX_CANS_TO_COLLECT, SEARCH_TIMEOUT_SEC,
     BACKUP_AFTER_GRAB_INCHES, BACKUP_AFTER_DEPOSIT_INCHES, STACK_BACKUP_INCHES,
     CAMERA_TO_FRONT_OFFSET_INCHES,
 )
@@ -262,7 +264,7 @@ class FinalAutonomous:
 
     def _survey(self, forward_inches=0, target_color=None):
         """
-        Survey surroundings: look right 15°, left 15°, return to center.
+        Survey surroundings: look right 20°, left 20°, return to center.
         Saves locked can info to self.locked_can_* variables.
 
         Args:
@@ -273,7 +275,7 @@ class FinalAutonomous:
             dict with 'all_cans', 'all_zones', 'all_blues', 'best_can', etc.
         """
         self.log("=" * 50, level="SURVEY")
-        self.log("SURVEY: Starting 15° left/right scan...", level="SURVEY")
+        self.log("SURVEY: Starting 20° left/right scan...", level="SURVEY")
         self.log(f"SURVEY: target_color={target_color or 'any'}", level="SURVEY")
         self.motor.stop()
         time.sleep(0.2)
@@ -289,11 +291,11 @@ class FinalAutonomous:
             'nearest_blue': None
         }
 
-        # Sequence: right 15° -> left 30° (to left 15°) -> right 15° (back to center)
+        # Sequence: right 20° -> left 40° (to left 20°) -> right 20° (back to center)
         movements = [
-            (15, 'right_15'),
-            (-30, 'left_15'),
-            (15, 'center'),
+            (20, 'right_20'),
+            (-40, 'left_20'),
+            (20, 'center'),
         ]
 
         for turn_deg, direction_name in movements:
@@ -465,10 +467,10 @@ class FinalAutonomous:
 
         # Turn based on direction
         direction = target['direction']
-        if direction == 'right_15':
-            turn_angle = 15
-        elif direction == 'left_15':
-            turn_angle = -15
+        if direction == 'right_20':
+            turn_angle = 20
+        elif direction == 'left_20':
+            turn_angle = -20
         else:
             turn_angle = 0
 
@@ -678,9 +680,25 @@ class FinalAutonomous:
 
             # Check if at blind spot threshold
             if depth_cm <= BLIND_SPOT_DEPTH_CM:
+                # ENSURE CENTERED before blind finish
+                BLIND_CENTER_TOLERANCE = 40  # pixels
+                if abs(x_offset) > BLIND_CENTER_TOLERANCE:
+                    # Not centered enough - keep steering, don't go blind yet
+                    self.log(f"APPROACH: Near blind spot but not centered (offset={x_offset:+d}px), adjusting...", level="APPROACH")
+                    # Continue the loop to steer more
+                    steering = -x_offset * STEERING_KP
+                    steering = max(-MAX_STEERING, min(MAX_STEERING, steering))
+                    left_speed = max(0, min(100, SLOW_APPROACH_SPEED - steering))
+                    right_speed = max(0, min(100, SLOW_APPROACH_SPEED + steering))
+                    self.motor._raven.set_motor_speed_factor(self.motor._L, left_speed, reverse=True)
+                    self.motor._raven.set_motor_speed_factor(self.motor._R, right_speed, reverse=False)
+                    time.sleep(0.03)
+                    continue
+
+                # Centered enough - proceed with blind drive
                 self.motor.stop()
                 self.log("=" * 40, level="BLIND")
-                self.log(f"APPROACH: At BLIND SPOT ({depth_cm:.0f}cm)", level="BLIND")
+                self.log(f"APPROACH: At BLIND SPOT ({depth_cm:.0f}cm), CENTERED (offset={x_offset:+d}px)", level="BLIND")
                 self._log_encoders("AT_BLIND_SPOT")
 
                 # Calculate max blind drive based on blue
@@ -855,8 +873,16 @@ class FinalAutonomous:
 
     def _navigate_to_zone(self):
         """
-        Navigate to zone matching current can color.
-        Returns True if zone reached.
+        Fallback zone navigation - called when survey didn't find zone.
+        Note: 180° turn already done in _phase_navigate_to_zone, don't repeat.
+
+        Strategy:
+          1. Survey specifically for zones (no forward movement)
+          2. If found, turn to it and approach
+          3. If not found, move forward slowly and survey again
+          4. Repeat until zone found or max distance reached
+
+        Returns True if zone reached (or deposits here if can't find).
         """
         color = self.locked_can_color
         if not color:
@@ -864,80 +890,56 @@ class FinalAutonomous:
             self.log("No can color - defaulting to green")
 
         zone_name = f"{color}_zone"
-        self.log(f"Navigating to {zone_name}")
+        self.log(f"ZONE FALLBACK: Searching for {zone_name}")
 
-        # Turn 180 (zones typically behind)
-        self.motor.stop()
-        time.sleep(0.3)
+        # Slower speed and shorter max distance for safety
+        search_speed = MOVE_MAX_SPEED // 2  # 40 instead of 80
+        max_distance_inches = 30  # 30 instead of 60
+        forward_step_inches = 8  # Move 8 inches, then survey again
 
-        self.log("Turning 180 to face zone...")
-        try:
-            self.motor.turn(180)
-        except Exception as e:
-            self.log(f"Turn error: {e}")
-            return False
-
-        time.sleep(0.3)
-
-        # Search for zone while moving
         self.motor._init()
-        self.motor._raven.set_motor_encoder(self.motor._L, 0)
-        self.motor._raven.set_motor_encoder(self.motor._R, 0)
+        self._reset_encoders("ZONE_FALLBACK_START")
 
-        search_speed = MOVE_MAX_SPEED
-        max_counts = 60 * COUNTS_PER_INCH
+        total_traveled = 0
 
-        consecutive_detections = 0
-        zone_found = None
-
-        while True:
+        while total_traveled < max_distance_inches:
             if self.abort:
                 self.motor.stop()
                 return False
 
-            img, dets, blues = self.frame()
+            # Survey for zones (±15° scan, no forward movement)
+            self.log(f"ZONE FALLBACK: Surveying... (traveled {total_traveled:.0f}/{max_distance_inches}in)", level="ZONE")
+            survey_data = self._survey(forward_inches=0)
 
-            left_counts = abs(self.motor._raven.get_motor_encoder(self.motor._L))
-            right_counts = abs(self.motor._raven.get_motor_encoder(self.motor._R))
-            avg_counts = (left_counts + right_counts) / 2
+            # Check if zone found in survey
+            if survey_data['all_zones']:
+                # Look for matching color zone
+                matching_zones = [z for z in survey_data['all_zones'] if z['color'] == color]
+                if matching_zones:
+                    zone = min(matching_zones, key=lambda z: z['depth_cm'])
+                    self.log(f"ZONE FALLBACK: Found {color}_zone @ {zone['depth_cm']:.0f}cm!", level="ZONE")
 
-            if avg_counts >= max_counts:
-                self.motor.stop()
-                self.log("Max zone search distance - depositing here")
-                return True  # Deposit wherever we are
+                    # Turn toward it
+                    zone_det = self._turn_to_target(survey_data, target_type='zone', target_color=color)
+                    if zone_det:
+                        return self._approach_zone(zone_det, color)
 
-            # Blue safety
-            if blues:
-                safe, _ = blue_safe(blues)
-                if not safe:
-                    self.motor.stop()
-                    self.log("Blue boundary - depositing here")
-                    return True  # Deposit before crossing
-
-            # Look for zone
-            if img is not None and dets:
-                zones = [d for d in dets if d.is_zone and d.class_name == zone_name and d.depth_m > 0]
-
-                if zones:
-                    consecutive_detections += 1
-
-                    if consecutive_detections >= 2:
-                        zone_found = min(zones, key=lambda z: z.depth_m)
-                        self.motor.stop()
-                        self.log(f"Zone found!")
-                        break
-                else:
-                    consecutive_detections = 0
+            # Zone not found - move forward a bit and try again
+            if total_traveled + forward_step_inches <= max_distance_inches:
+                self.log(f"ZONE FALLBACK: Moving forward {forward_step_inches}in...", level="ZONE")
+                try:
+                    self.motor.move(forward_step_inches)
+                    total_traveled += forward_step_inches
+                except Exception as e:
+                    self.log(f"ZONE FALLBACK: Move error: {e}", level="ERROR")
+                    break
+                time.sleep(0.2)
             else:
-                consecutive_detections = 0
+                break
 
-            self.motor.drive_forward_continuous(search_speed, 0)
-            time.sleep(0.02)
-
-        # Approach zone using visual servo
-        if zone_found:
-            return self._approach_zone(zone_found, color)
-
+        # Max distance reached without finding zone
+        self.motor.stop()
+        self.log(f"ZONE FALLBACK: Max distance ({max_distance_inches}in) - depositing here", level="WARN")
         return True
 
     def _approach_zone(self, zone, color):
@@ -1018,7 +1020,7 @@ class FinalAutonomous:
 
         Flow:
           Run #1: Fast burst → Survey
-          All runs: Survey → If no can, move forward → Survey again
+          Run 2+: Survey with smaller forward movements (6in instead of 15in)
 
         Args:
             run_number: Which run this is (1 = first, uses fast burst)
@@ -1033,6 +1035,12 @@ class FinalAutonomous:
         self.log("=" * 60, level="PHASE")
         self.log_state()
 
+        # Use smaller forward distance on subsequent runs
+        if run_number == 1:
+            forward_distance = SEARCH_FORWARD_INCHES
+        else:
+            forward_distance = SEARCH_FORWARD_INCHES_SUBSEQUENT
+
         if run_number == 1:
             # First run: Fast burst forward
             self.log(f"SEARCH: Fast burst {FAST_START_INCHES}in...", level="SEARCH")
@@ -1044,43 +1052,69 @@ class FinalAutonomous:
             self._log_encoders("FAST_END")
             time.sleep(0.2)
 
-        # Survey: look 15° left/right
-        self.log("SEARCH: Starting survey...", level="SEARCH")
-        survey_data = self._survey(forward_inches=0, target_color=target_color)
+        # Search strategy:
+        # 1. Survey left/right (no forward movement)
+        # 2. If can found → turn to it, done
+        # 3. If not found → move forward a bit, repeat (3 attempts)
+        # 4. If target_color specified but not found after 3 attempts → try ANY color
+
+        MAX_SEARCH_ATTEMPTS = 3
+
+        # First pass: look for target color (or any if no target)
+        current_target = target_color
+        self.log(f"SEARCH: Looking for {current_target or 'any'} can...", level="SEARCH")
+
+        # Initial survey (just look left/right, no forward movement)
+        self.log("SEARCH: Survey (left/right scan)...", level="SEARCH")
+        survey_data = self._survey(forward_inches=0, target_color=current_target)
 
         # If can found in survey, turn to it
         if survey_data['best_can']:
             self.log(f"SEARCH: Can found in survey! {survey_data['best_can']['color']} @ "
                      f"{survey_data['best_can']['depth_cm']:.0f}cm", level="SEARCH")
-            can = self._turn_to_target(survey_data, target_type='can', target_color=target_color)
+            can = self._turn_to_target(survey_data, target_type='can', target_color=current_target)
             if can:
                 self.log(f"SEARCH: Locked onto {self.locked_can_color} can", level="SEARCH")
                 return can
 
         # No can in survey - move forward and try again
-        MAX_SEARCH_ATTEMPTS = 3
         for attempt in range(MAX_SEARCH_ATTEMPTS):
             if self.abort:
                 return None
 
-            self.log(f"SEARCH: Attempt {attempt + 1}/{MAX_SEARCH_ATTEMPTS} - moving forward {SEARCH_FORWARD_INCHES}in...", level="SEARCH")
+            self.log(f"SEARCH: Attempt {attempt + 1}/{MAX_SEARCH_ATTEMPTS} - moving forward {forward_distance}in...", level="SEARCH")
             self._reset_encoders(f"SEARCH_FWD_{attempt}")
             try:
-                self.motor.move(SEARCH_FORWARD_INCHES)
+                self.motor.move(forward_distance)
             except Exception as e:
                 self.log(f"SEARCH: Move error: {e}", level="ERROR")
             self._log_encoders(f"SEARCH_FWD_{attempt}_END")
             time.sleep(0.2)
 
-            # Survey again
-            self.log("SEARCH: Surveying after move...", level="SEARCH")
-            survey_data = self._survey(forward_inches=0, target_color=target_color)
+            # Survey again (left/right scan)
+            self.log("SEARCH: Survey after move...", level="SEARCH")
+            survey_data = self._survey(forward_inches=0, target_color=current_target)
 
             if survey_data['best_can']:
                 self.log(f"SEARCH: Can found! {survey_data['best_can']['color']} @ "
                          f"{survey_data['best_can']['depth_cm']:.0f}cm", level="SEARCH")
-                can = self._turn_to_target(survey_data, target_type='can', target_color=target_color)
+                can = self._turn_to_target(survey_data, target_type='can', target_color=current_target)
                 if can:
+                    return can
+
+        # If we were looking for a specific color and didn't find it, try ANY color
+        if target_color is not None:
+            self.log(f"SEARCH: No {target_color} cans found - trying ANY color...", level="SEARCH")
+
+            # Survey for any can (one more attempt without moving)
+            survey_data = self._survey(forward_inches=0, target_color=None)
+
+            if survey_data['best_can']:
+                new_color = survey_data['best_can']['color']
+                self.log(f"SEARCH: Found {new_color} can instead! @ {survey_data['best_can']['depth_cm']:.0f}cm", level="SEARCH")
+                can = self._turn_to_target(survey_data, target_type='can', target_color=None)
+                if can:
+                    self.log(f"SEARCH: Switching to {self.locked_can_color} can", level="SEARCH")
                     return can
 
         self.log("SEARCH: No can found after all attempts", level="WARN")
@@ -1393,6 +1427,9 @@ class FinalAutonomous:
             self.log(f"CAN 1 GRABBED: {target_color}", level="CAN1")
 
             if stack_mode and self.cans_collected < MAX_CANS_TO_COLLECT:
+                # Start stacking timer
+                stacking_start_time = time.time()
+
                 # PHASE 4: BACKUP and LIFT for stacking
                 if not self._phase_backup_and_lift():
                     self.log("Backup/lift failed - depositing single can", level="WARN")
@@ -1400,44 +1437,51 @@ class FinalAutonomous:
                     # =====================================================
                     # CAN 2: SEARCH → APPROACH → STACK → BACKUP → LIFT
                     # =====================================================
-                    self.log("\n" + "=" * 50, level="CAN2")
-                    self.log(f"CAN 2: Searching for another {target_color} can", level="CAN2")
-                    self.log("=" * 50, level="CAN2")
+                    elapsed = time.time() - stacking_start_time
+                    if elapsed < SEARCH_TIMEOUT_SEC:
+                        self.log("\n" + "=" * 50, level="CAN2")
+                        self.log(f"CAN 2: Searching for another {target_color} can ({SEARCH_TIMEOUT_SEC - elapsed:.0f}s left)", level="CAN2")
+                        self.log("=" * 50, level="CAN2")
 
-                    can2 = self._phase_search(run_number + 100, target_color=target_color)
-                    if can2 and not self.abort:
-                        # Approach (slow, already close from backup)
-                        if self._phase_approach(for_stacking=True):
-                            # Stack: drop → lower → grab → lift
-                            if self._phase_stack():
-                                self.log(f"CAN 2 STACKED: Now holding {self.cans_collected} cans", level="CAN2")
+                        can2 = self._phase_search(run_number + 100, target_color=target_color)
+                        if can2 and not self.abort:
+                            # Approach (slow, already close from backup)
+                            if self._phase_approach(for_stacking=True):
+                                # Stack: drop → lower → grab → lift
+                                if self._phase_stack():
+                                    self.log(f"CAN 2 STACKED: Now holding {self.cans_collected} cans", level="CAN2")
 
-                                # Backup and lift for can 3
-                                if self._phase_backup_and_lift() and self.cans_collected < MAX_CANS_TO_COLLECT:
-                                    # =====================================================
-                                    # CAN 3: SEARCH → APPROACH → STACK
-                                    # =====================================================
-                                    self.log("\n" + "=" * 50, level="CAN3")
-                                    self.log(f"CAN 3: Searching for another {target_color} can", level="CAN3")
-                                    self.log("=" * 50, level="CAN3")
+                                    # Backup and lift for can 3
+                                    elapsed = time.time() - stacking_start_time
+                                    if self._phase_backup_and_lift() and self.cans_collected < MAX_CANS_TO_COLLECT and elapsed < SEARCH_TIMEOUT_SEC:
+                                        # =====================================================
+                                        # CAN 3: SEARCH → APPROACH → STACK
+                                        # =====================================================
+                                        self.log("\n" + "=" * 50, level="CAN3")
+                                        self.log(f"CAN 3: Searching for another {target_color} can ({SEARCH_TIMEOUT_SEC - elapsed:.0f}s left)", level="CAN3")
+                                        self.log("=" * 50, level="CAN3")
 
-                                    can3 = self._phase_search(run_number + 200, target_color=target_color)
-                                    if can3 and not self.abort:
-                                        if self._phase_approach(for_stacking=True):
-                                            if self._phase_stack():
-                                                self.log(f"CAN 3 STACKED: Now holding {self.cans_collected} cans", level="CAN3")
+                                        can3 = self._phase_search(run_number + 200, target_color=target_color)
+                                        if can3 and not self.abort:
+                                            if self._phase_approach(for_stacking=True):
+                                                if self._phase_stack():
+                                                    self.log(f"CAN 3 STACKED: Now holding {self.cans_collected} cans", level="CAN3")
+                                                else:
+                                                    self.log("CAN 3: Stack failed", level="WARN")
                                             else:
-                                                self.log("CAN 3: Stack failed", level="WARN")
+                                                self.log("CAN 3: Approach failed", level="WARN")
                                         else:
-                                            self.log("CAN 3: Approach failed", level="WARN")
-                                    else:
-                                        self.log("CAN 3: Not found", level="CAN3")
+                                            self.log("CAN 3: Not found", level="CAN3")
+                                    elif elapsed >= SEARCH_TIMEOUT_SEC:
+                                        self.log(f"TIMEOUT: {elapsed:.1f}s elapsed - depositing {self.cans_collected} cans", level="WARN")
+                                else:
+                                    self.log("CAN 2: Stack failed", level="WARN")
                             else:
-                                self.log("CAN 2: Stack failed", level="WARN")
+                                self.log("CAN 2: Approach failed", level="WARN")
                         else:
-                            self.log("CAN 2: Approach failed", level="WARN")
+                            self.log(f"CAN 2: No more {target_color} cans found", level="CAN2")
                     else:
-                        self.log(f"CAN 2: No more {target_color} cans found", level="CAN2")
+                        self.log(f"TIMEOUT: {elapsed:.1f}s elapsed - depositing {self.cans_collected} cans", level="WARN")
             else:
                 # Single-can mode: just backup (no lift)
                 self.log("Single-can mode: backing up...", level="INFO")
@@ -1832,47 +1876,60 @@ class FinalAutonomous:
 
     def test_lift(self):
         """
-        Interactive lift motor (CH5) calibration test.
-        Test different speeds and durations to find optimal values.
+        Interactive lift stepper motor calibration test.
+        CH5 provides 12V to Adafruit HAT, stepper2 (M3/M4) controls the motor.
 
         Keys:
-            U - Lift UP (run at current test_speed for test_duration)
-            D - Lift DOWN (run at current test_speed for test_duration)
-            +/= - Increase speed by 5
-            -/_ - Decrease speed by 5
-            [/{ - Decrease duration by 0.1s
-            ]/} - Increase duration by 0.1s
-            S - STOP lift motor immediately
+            U - Lift UP (run test_steps at test_delay)
+            D - Lift DOWN (run test_steps at test_delay)
+            +/= - Increase steps by 50
+            -/_ - Decrease steps by 50
+            ]/} - Increase delay (slower)
+            [/{ - Decrease delay (faster)
+            1 - Single step UP
+            2 - Single step DOWN
+            S - Release stepper (stop holding)
             R - Reset lift state (mark as down)
             Q - Quit test
         """
-        from config import LIFT_SPEED, LIFT_UP_DURATION, LIFT_DOWN_DURATION
+        from config import LIFT_STEPS, LIFT_STEP_DELAY
+        from adafruit_motor import stepper
 
         print("\n" + "="*60)
-        print("=== LIFT MOTOR (CH5) CALIBRATION TEST ===")
+        print("=== LIFT STEPPER CALIBRATION TEST ===")
         print("="*60)
-        print(f"  Current LIFT_SPEED:        {LIFT_SPEED}")
-        print(f"  Current LIFT_UP_DURATION:  {LIFT_UP_DURATION}s")
-        print(f"  Current LIFT_DOWN_DURATION:{LIFT_DOWN_DURATION}s")
+        print("  CH5 = 12V power to Adafruit HAT")
+        print("  Stepper2 (M3/M4) = motor control")
+        print()
+        print(f"  Current LIFT_STEPS:      {LIFT_STEPS}")
+        print(f"  Current LIFT_STEP_DELAY: {LIFT_STEP_DELAY}s")
         print()
         print("  Keys:")
-        print("    U - Lift UP (at test speed/duration)")
-        print("    D - Lift DOWN (at test speed/duration)")
-        print("    +/= - Increase speed by 5")
-        print("    -/_ - Decrease speed by 5")
-        print("    ]/} - Increase duration by 0.1s")
-        print("    [/{ - Decrease duration by 0.1s")
-        print("    S - STOP motor immediately")
-        print("    R - Reset state (mark as down)")
+        print("    U - Lift UP (full movement)")
+        print("    D - Lift DOWN (full movement)")
+        print("    1 - Single step UP")
+        print("    2 - Single step DOWN")
+        print("    +/= - Increase steps by 50")
+        print("    -/_ - Decrease steps by 50")
+        print("    ]/} - Increase delay (slower)")
+        print("    [/{ - Decrease delay (faster)")
+        print("    S - Release stepper")
+        print("    R - Reset state to DOWN")
         print("    Q - Quit")
         print("="*60)
 
-        test_speed = LIFT_SPEED
-        test_duration = LIFT_UP_DURATION
+        test_steps = LIFT_STEPS
+        test_delay = LIFT_STEP_DELAY
         cv2.namedWindow('Lift Test')
 
-        # Make sure motor is initialized
-        self.motor._init()
+        # Initialize stepper
+        print("Initializing stepper...")
+        try:
+            self.motor._init_stepper()
+            print("Stepper ready!")
+        except Exception as e:
+            print(f"Stepper init failed: {e}")
+            return
 
         while True:
             # Show camera feed with lift info
@@ -1881,16 +1938,16 @@ class FinalAutonomous:
                 disp = self.yolo.draw(img.copy())
 
                 # Show current settings
-                cv2.putText(disp, f"LIFT TEST", (10, 30),
-                           cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2)
-                cv2.putText(disp, f"Speed: {test_speed} (0-100)", (10, 60),
+                cv2.putText(disp, f"LIFT STEPPER TEST", (10, 30),
+                           cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
+                cv2.putText(disp, f"Steps: {test_steps}", (10, 60),
                            cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
-                cv2.putText(disp, f"Duration: {test_duration:.1f}s", (10, 85),
+                cv2.putText(disp, f"Delay: {test_delay:.3f}s", (10, 85),
                            cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
                 cv2.putText(disp, f"State: {'UP' if self.motor._lift_up else 'DOWN'}", (10, 110),
                            cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 0), 2)
 
-                cv2.putText(disp, "[U]p [D]own [S]top [+/-]speed []/[]dur [Q]uit", (10, 460),
+                cv2.putText(disp, "[U]p [D]own [1/2]single [+/-]steps []/[]delay", (10, 460),
                            cv2.FONT_HERSHEY_SIMPLEX, 0.4, (200, 200, 200), 1)
 
                 cv2.imshow('Lift Test', disp)
@@ -1898,46 +1955,53 @@ class FinalAutonomous:
             key = cv2.waitKey(50) & 0xFF
 
             if key == ord('q') or key == ord('Q'):
-                # Stop motor before exiting
-                self.motor._raven.set_motor_speed_factor(self.motor._lift, 0)
-                print("\nExiting lift test.")
+                print("\nExiting lift test...")
+                self.motor.lift_stop()
                 break
 
             elif key == ord('s') or key == ord('S'):
-                print("  STOP!")
-                self.motor._raven.set_motor_speed_factor(self.motor._lift, 0)
+                print("  Releasing stepper...")
+                self.motor._stepper_kit.stepper2.release()
 
             elif key == ord('u') or key == ord('U'):
-                print(f"  Lifting UP at speed {test_speed} for {test_duration:.1f}s...")
-                self.motor._raven.set_motor_speed_factor(self.motor._lift, test_speed, reverse=False)
-                time.sleep(test_duration)
-                self.motor._raven.set_motor_speed_factor(self.motor._lift, 0)
+                print(f"  Lifting UP ({test_steps} steps, delay {test_delay:.3f}s)...")
+                for i in range(test_steps):
+                    self.motor._stepper_kit.stepper2.onestep(direction=stepper.FORWARD, style=stepper.DOUBLE)
+                    time.sleep(test_delay)
                 self.motor._lift_up = True
                 print(f"  Lift UP complete")
 
             elif key == ord('d') or key == ord('D'):
-                print(f"  Lowering DOWN at speed {test_speed} for {test_duration:.1f}s...")
-                self.motor._raven.set_motor_speed_factor(self.motor._lift, test_speed, reverse=True)
-                time.sleep(test_duration)
-                self.motor._raven.set_motor_speed_factor(self.motor._lift, 0)
+                print(f"  Lowering DOWN ({test_steps} steps, delay {test_delay:.3f}s)...")
+                for i in range(test_steps):
+                    self.motor._stepper_kit.stepper2.onestep(direction=stepper.BACKWARD, style=stepper.DOUBLE)
+                    time.sleep(test_delay)
                 self.motor._lift_up = False
                 print(f"  Lift DOWN complete")
 
+            elif key == ord('1'):
+                print("  Single step UP")
+                self.motor._stepper_kit.stepper2.onestep(direction=stepper.FORWARD, style=stepper.DOUBLE)
+
+            elif key == ord('2'):
+                print("  Single step DOWN")
+                self.motor._stepper_kit.stepper2.onestep(direction=stepper.BACKWARD, style=stepper.DOUBLE)
+
             elif key == ord('+') or key == ord('='):
-                test_speed = min(100, test_speed + 5)
-                print(f"  Speed increased to {test_speed}")
+                test_steps = min(2000, test_steps + 50)
+                print(f"  Steps increased to {test_steps}")
 
             elif key == ord('-') or key == ord('_'):
-                test_speed = max(5, test_speed - 5)
-                print(f"  Speed decreased to {test_speed}")
+                test_steps = max(10, test_steps - 50)
+                print(f"  Steps decreased to {test_steps}")
 
             elif key == ord(']') or key == ord('}'):
-                test_duration = min(5.0, test_duration + 0.1)
-                print(f"  Duration increased to {test_duration:.1f}s")
+                test_delay = min(0.1, test_delay + 0.005)
+                print(f"  Delay increased to {test_delay:.3f}s (slower)")
 
             elif key == ord('[') or key == ord('{'):
-                test_duration = max(0.1, test_duration - 0.1)
-                print(f"  Duration decreased to {test_duration:.1f}s")
+                test_delay = max(0.001, test_delay - 0.005)
+                print(f"  Delay decreased to {test_delay:.3f}s (faster)")
 
             elif key == ord('r') or key == ord('R'):
                 self.motor._lift_up = False
@@ -1945,12 +2009,11 @@ class FinalAutonomous:
 
         cv2.destroyWindow('Lift Test')
         print(f"\nFinal test values:")
-        print(f"  Speed: {test_speed}")
-        print(f"  Duration: {test_duration:.1f}s")
+        print(f"  Steps: {test_steps}")
+        print(f"  Delay: {test_delay:.3f}s")
         print(f"To save, update in log.txt:")
-        print(f"  LIFT_SPEED = {test_speed}")
-        print(f"  LIFT_UP_DURATION = {test_duration}")
-        print(f"  LIFT_DOWN_DURATION = {test_duration}")
+        print(f"  LIFT_STEPS = {test_steps}")
+        print(f"  LIFT_STEP_DELAY = {test_delay}")
 
 
 class TestRunner:
@@ -1958,6 +2021,19 @@ class TestRunner:
 
     def __init__(self):
         self.auto = FinalAutonomous()
+        self.show_depth = False  # Toggle depth overlay with [D]
+        self.click_depth = None  # (x, y, depth_m) from mouse click
+        self.click_point = None  # (x, y) for drawing
+
+    def mouse_callback(self, event, x, y, flags, param):
+        """Handle mouse clicks to show depth at that point."""
+        if event == cv2.EVENT_LBUTTONDOWN:
+            depth_m = self.auto.cam.get_depth(x, y)
+            depth_cm = depth_m * 100
+            horiz_cm = get_horizontal_distance(depth_cm)
+            self.click_point = (x, y)
+            self.click_depth = (depth_m, depth_cm, horiz_cm)
+            print(f"  Click ({x}, {y}): depth={depth_cm:.1f}cm, horiz={horiz_cm:.1f}cm")
 
     def print_help(self):
         """Print available commands."""
@@ -1967,7 +2043,8 @@ class TestRunner:
         print("  [F] - Full autonomous (3-can stacking)")
         print("  [S] - Single-can mode (no stacking)")
         print("  [C] - Claw calibration")
-        print("  [L] - Lift motor test (CH5 speed/duration)")
+        print("  [L] - Lift motor test (stepper calibration)")
+        print("  [D] - Toggle depth overlay (click to see depth)")
         print()
         print("  PHASE TESTS (press number):")
         print("  [1] - Test Phase 1: SEARCH")
@@ -1999,6 +2076,7 @@ class TestRunner:
         self.print_help()
 
         cv2.namedWindow('Final')
+        cv2.setMouseCallback('Final', self.mouse_callback)
         fps, fc, ft = 0, 0, time.time()
 
         try:
@@ -2016,6 +2094,31 @@ class TestRunner:
                 disp = self.auto.yolo.draw(img.copy())
                 disp = self.auto.hsv.draw(disp)
 
+                # Depth overlay (toggle with D key)
+                if self.show_depth:
+                    depth_img = self.auto.cam.depth_image
+                    if depth_img is not None:
+                        # Normalize depth for colormap (0-3m range)
+                        depth_normalized = np.clip(depth_img / 3000.0, 0, 1)
+                        depth_colored = cv2.applyColorMap(
+                            (depth_normalized * 255).astype(np.uint8),
+                            cv2.COLORMAP_JET
+                        )
+                        # Blend with RGB (50% opacity)
+                        disp = cv2.addWeighted(disp, 0.5, depth_colored, 0.5, 0)
+
+                # Draw click point and depth
+                if self.click_point and self.click_depth:
+                    x, y = self.click_point
+                    depth_m, depth_cm, horiz_cm = self.click_depth
+                    # Draw crosshair
+                    cv2.circle(disp, (x, y), 8, (0, 255, 0), 2)
+                    cv2.line(disp, (x-12, y), (x+12, y), (0, 255, 0), 1)
+                    cv2.line(disp, (x, y-12), (x, y+12), (0, 255, 0), 1)
+                    # Show depth text
+                    cv2.putText(disp, f"{depth_cm:.0f}cm ({horiz_cm:.0f}h)",
+                               (x+10, y-5), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 2)
+
                 # Status bar
                 cv2.rectangle(disp, (0, 0), (640, 30), (40, 40, 40), -1)
                 status_text = f"FPS:{fps} | YOLO:{len(dets)} | Blue:{len(blues)}"
@@ -2032,9 +2135,9 @@ class TestRunner:
                            cv2.FONT_HERSHEY_SIMPLEX, 0.4, (0, 200, 255), 1)
                 cv2.putText(disp, "[1-8] Phase tests", (5, 80),
                            cv2.FONT_HERSHEY_SIMPLEX, 0.4, (255, 200, 0), 1)
-                cv2.putText(disp, "[C] Claw [L] Lift", (5, 95),
+                cv2.putText(disp, "[C] Claw [L] Lift [D] Depth", (5, 95),
                            cv2.FONT_HERSHEY_SIMPLEX, 0.4, (200, 200, 200), 1)
-                cv2.putText(disp, "[H] Help [Q] Quit", (5, 110),
+                cv2.putText(disp, "[H] Help [Q] Quit | Click=depth", (5, 110),
                            cv2.FONT_HERSHEY_SIMPLEX, 0.4, (150, 150, 150), 1)
                 cv2.putText(disp, "[ESC] Abort", (5, 125),
                            cv2.FONT_HERSHEY_SIMPLEX, 0.4, (0, 0, 255), 1)
@@ -2062,6 +2165,9 @@ class TestRunner:
                     self.auto.test_claw()
                 elif k == ord('l') or k == ord('L'):
                     self.auto.test_lift()
+                elif k == ord('d') or k == ord('D'):
+                    self.show_depth = not self.show_depth
+                    print(f"Depth overlay: {'ON' if self.show_depth else 'OFF'}")
                 elif k == ord('1'):
                     self.auto.test_phase_search()
                 elif k == ord('2'):
