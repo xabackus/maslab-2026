@@ -647,20 +647,21 @@ class TournamentExploration:
 
             if depth_cm is None:
                 lost_frames += 1
+                self.motor.stop()  # STOP immediately when can lost!
 
-                # If we were close when we lost it, it's ACTUALLY in the blind spot!
-                # Only trigger blind drive if we were at the REAL blind spot threshold (35cm)
-                if last_depth_cm <= BLIND_SPOT_DEPTH_CM:
-                    self.motor.stop()
-                    self.log(f"  Can disappeared at {last_depth_cm:.0f}cm - IN BLIND SPOT")
+                # If we were reasonably close, do blind drive to try to reach it
+                # Camera blind spot is ~35cm, but detection can fail earlier
+                if last_depth_cm <= 55:  # Within ~22 inches - close enough to try blind drive
+                    self.log(f"  Can lost at {last_depth_cm:.0f}cm - attempting blind drive")
                     return True, last_color, last_depth_cm
 
-                # Lost at >35cm - try to re-acquire, don't assume blind spot
+                # Lost too far away - give a few frames to re-acquire
                 if lost_frames >= max_lost:
-                    self.motor.stop()
-                    self.log(f"  Can lost after {max_lost} frames - aborting")
+                    self.log(f"  Can lost at {last_depth_cm:.0f}cm after {max_lost} frames - aborting")
                     return False, None, 0
-                time.sleep(0.02)
+
+                self.log(f"  Can lost at {last_depth_cm:.0f}cm, waiting to re-acquire ({lost_frames}/{max_lost})...")
+                time.sleep(0.05)
                 continue
 
             lost_frames = 0
@@ -740,9 +741,26 @@ class TournamentExploration:
         self.motor.stop()
         return False, None, 0
 
-    def _blind_grab(self):
-        """Drive forward blind and close claw. No lift - we push cans to zones."""
-        self.log(f"Blind drive {BLIND_DRIVE_INCHES:.2f}\" and grab...")
+    def _blind_grab(self, last_depth_cm=None):
+        """
+        Drive forward blind and close claw. No lift - we push cans to zones.
+
+        Args:
+            last_depth_cm: Last known depth to can (cm). Used to calculate drive distance.
+                          If None, uses default BLIND_DRIVE_INCHES.
+        """
+        # Calculate blind drive distance based on where we lost the can
+        if last_depth_cm and last_depth_cm > 0:
+            # Convert depth to horizontal distance
+            horiz_cm = last_depth_cm * math.cos(math.radians(ANGLE))
+            horiz_in = horiz_cm / 2.54
+            # Subtract camera-to-front offset, add small margin
+            drive_dist = horiz_in - 1.3 + 1.0  # 1" margin to ensure we reach it
+            drive_dist = max(3.0, min(12.0, drive_dist))  # Clamp to reasonable range
+        else:
+            drive_dist = BLIND_DRIVE_INCHES
+
+        self.log(f"Blind drive {drive_dist:.1f}\" and grab...")
 
         # Reset encoders for accurate blind drive
         self.motor._init()
@@ -750,7 +768,7 @@ class TournamentExploration:
         self.motor._raven.set_motor_encoder(self.motor._R, 0)
 
         # Step 1: Blind drive forward
-        self.motor.move(BLIND_DRIVE_INCHES)
+        self.motor.move(drive_dist)
         time.sleep(0.1)
 
         # Step 2: Close claw
@@ -1320,7 +1338,7 @@ class TournamentExploration:
                 self.log(f"  Warning: grabbed {grabbed_color} but targeted {target_color}")
 
             self.log("--- STEP 2b: Grabbing can ---")
-            grab_success = self._blind_grab()
+            grab_success = self._blind_grab(final_depth)
             if not grab_success:
                 self.log("  Grab may have failed, continuing anyway...")
 
