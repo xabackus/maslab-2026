@@ -1,14 +1,26 @@
 """
 MASLAB 2026 Tournament - Exploration Phase
 
-EXPLORATION:
-    1. Move 2ft forward -> slow 360° scan (x3)
-    2. Turn 180° -> drive 6ft back to start
-    3. Print all detected cans and zones with world positions
+EXPLORATION (T-shaped pattern):
+    1. Drive 3ft forward, snapshot
+    2. Turn left 90°, snapshot | Turn right 180°, snapshot | Turn left 90° (face forward)
+    3. Drive 3ft forward, snapshot
+    4. Turn left 90°, snapshot
+    5. Drive 2ft forward, snapshot | Turn 180°, snapshot | Drive 2ft, snapshot
+    6. Turn 180°, drive 2ft back to center
+    7. Turn left 90° (face origin), drive 6ft to origin
+    8. Turn 180° to prepare for competition
+
+Windows:
+    - Tournament: YOLO detections + depth labels
+    - Depth: Colorized depth map (LIDAR view)
+    - Map: Cartesian map of found objects
+    - Camera: Live feed during scanning
 
 Controls:
     [E] - Run exploration
     [M] - Show learned data
+    [T] - Test detection
     [ESC] - Abort
     [Q] - Quit
 """
@@ -21,6 +33,15 @@ from config import FRAME_WIDTH, ANGLE
 from depth import RealSenseCamera
 from yolo import YOLODetector
 from motor import Motor
+
+# =============================================================================
+# T-PATTERN EXPLORATION CONSTANTS (all distances in inches)
+# =============================================================================
+T_STEM_DIST_1 = 36        # First leg: 3 feet forward
+T_STEM_DIST_2 = 36        # Second leg: 3 more feet forward (total 6ft to T-junction)
+T_ARM_DIST = 24           # T-arm: 2 feet left/right
+T_RETURN_DIST = 72        # Return: 6 feet back to origin
+SCAN_PAUSE = 0.5          # Pause time for snapshot
 from claw import Claw
 
 
@@ -153,13 +174,35 @@ class TournamentExploration:
 
             dets = self.yolo.detect(img, self.cam.get_depth_at_box)
 
-            # Show real-time YOLO feed
+            # Show real-time YOLO + LIDAR feed
             if show_feed:
                 disp = self.yolo.draw(img.copy())
+
+                # Draw depth info for each detection (LIDAR-style)
+                for d in dets:
+                    if d.depth_m > 0:
+                        depth_cm = d.depth_m * 100
+                        horiz_cm = depth_cm * math.cos(math.radians(ANGLE))
+                        depth_in = horiz_cm / 2.54
+                        # Draw depth text near detection
+                        cx, cy = d.center
+                        label = f"{depth_in:.0f}in ({depth_cm:.0f}cm)"
+                        cv2.putText(disp, label, (cx - 40, cy - 10),
+                                   cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 0), 2)
+
                 # Add position/heading overlay
                 h = self._get_heading()
                 cv2.putText(disp, f"Pos: ({self.pos_x:.0f}\", {self.pos_y:.0f}\") H: {h:.0f}deg",
                            (10, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
+
+                # Show depth at center of frame (like LIDAR forward distance)
+                center_depth = self.cam.get_depth(FRAME_WIDTH // 2, FRAME_HEIGHT // 2)
+                if center_depth > 0:
+                    cd_cm = center_depth * 100
+                    cd_in = cd_cm * math.cos(math.radians(ANGLE)) / 2.54
+                    cv2.putText(disp, f"Center: {cd_in:.0f}in", (10, 50),
+                               cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
+
                 cv2.imshow('Camera', disp)
                 cv2.waitKey(1)
 
@@ -316,16 +359,47 @@ class TournamentExploration:
         self.log(f"    ★ RECORDED {color.upper()} zone at ({obj_x:.0f}\", {obj_y:.0f}\")")
 
     # =========================================================================
-    # EXPLORATION
+    # EXPLORATION (T-PATTERN)
     # =========================================================================
+    def _snapshot(self, label=""):
+        """Take a snapshot: detect objects and record them."""
+        if self.abort:
+            return
+        self.log(f"  📷 SNAPSHOT: {label}")
+        time.sleep(SCAN_PAUSE)
+        cans, zones = self._detect_objects()
+
+        current_h = self._get_heading()
+
+        # Log and record
+        if cans:
+            for c in cans:
+                self.log(f"    CAN {c['color'].upper()} @ {c['depth_in']:.0f}\" ({c['depth_cm']:.0f}cm)")
+                self._record_can(c, current_h)
+        if zones:
+            for z in zones:
+                self.log(f"    ZONE {z['color'].upper()} @ {z['depth_in']:.0f}\" ({z['depth_cm']:.0f}cm)")
+                self._record_zone(z, current_h)
+        if not cans and not zones:
+            self.log(f"    (nothing)")
+
+        self._update_map()
+        cv2.waitKey(1)
+
     def explore(self):
         """
-        Main exploration:
-        1. Move 2ft + 3-dir scan (forward/right/left) x3
-        2. Turn 180° + drive 6ft back
+        T-PATTERN EXPLORATION:
+        1. Drive 3ft forward, snapshot
+        2. Turn left 90°, snapshot | Turn right 180°, snapshot | Turn left 90°
+        3. Drive 3ft forward, snapshot
+        4. Turn left 90°, snapshot
+        5. Drive 2ft, snapshot | Turn 180°, snapshot | Drive 2ft, snapshot
+        6. Turn 180°, drive 2ft back to T-junction
+        7. Turn left 90° (face origin), drive 6ft to origin
+        8. Turn 180° to prepare for competition
         """
         self.log("=" * 50)
-        self.log("EXPLORATION START")
+        self.log("T-PATTERN EXPLORATION START")
         self.log("=" * 50)
 
         # Open claw first
@@ -345,45 +419,112 @@ class TournamentExploration:
         self._log_pos("START")
         self._update_map()
 
-        STEP_DIST = 24  # 2 feet
-        NUM_STEPS = 3
+        # =====================================================================
+        # STEM OF T: Drive forward along center
+        # =====================================================================
+        self.log("--- STEP 1: Drive 3ft forward ---")
+        self.motor.move(T_STEM_DIST_1)
+        self._update_pos(T_STEM_DIST_1)
+        self._log_pos("After 3ft")
+        self._snapshot("center (3ft)")
+        if self.abort: return
 
-        for step in range(NUM_STEPS):
-            if self.abort:
-                return
+        # Look left and right at first stop
+        self.log("--- STEP 2: Scan left/right ---")
+        self.motor.turn(-90)  # Turn left 90°
+        time.sleep(0.3)
+        self._snapshot("left")
+        if self.abort: return
 
-            # Move forward
-            self.log(f"--- STEP {step+1}: Moving {STEP_DIST}\" forward ---")
-            self.motor.move(STEP_DIST)
-            self._update_pos(STEP_DIST)
-            self._log_pos(f"After move {step+1}")
-            self._update_map()
-            time.sleep(0.3)
+        self.motor.turn(180)  # Turn right 180° (now facing right)
+        time.sleep(0.3)
+        self._snapshot("right")
+        if self.abort: return
 
-            if self.abort:
-                return
-
-            # 3-direction scan (forward, right, left)
-            self._scan_3dir(step + 1)
-            time.sleep(0.3)
-
-        if self.abort:
-            return
-
-        # Return to start
-        self.log("--- RETURNING TO START ---")
-        self.motor.turn(180)
+        self.motor.turn(-90)  # Turn left 90° (back to forward)
         time.sleep(0.3)
 
-        self.motor.move(72)  # 6 feet
-        # Position update: we turned 180° so moving forward = going back toward origin
-        # After 72" back, we should be near (0, 0)
+        # Continue forward
+        self.log("--- STEP 3: Drive 3ft more to T-junction ---")
+        self.motor.move(T_STEM_DIST_2)
+        self._update_pos(T_STEM_DIST_2)
+        self._log_pos("At T-junction (6ft)")
+        self._snapshot("center (6ft)")
+        if self.abort: return
+
+        # =====================================================================
+        # LEFT ARM OF T
+        # =====================================================================
+        self.log("--- STEP 4: Turn left, explore left arm ---")
+        self.motor.turn(-90)  # Turn left 90°
+        time.sleep(0.3)
+        self._snapshot("facing left arm")
+        if self.abort: return
+
+        self.log("--- STEP 5: Drive 2ft left ---")
+        self.motor.move(T_ARM_DIST)
+        # Update position (now moving in -X direction)
+        h_rad = math.radians(self._get_heading())
+        self.pos_x += T_ARM_DIST * math.sin(h_rad)
+        self.pos_y += T_ARM_DIST * math.cos(h_rad)
+        self._log_pos("End of left arm")
+        self._snapshot("left arm end")
+        if self.abort: return
+
+        # =====================================================================
+        # CROSS TO RIGHT ARM
+        # =====================================================================
+        self.log("--- STEP 6: Turn 180°, look back ---")
+        self.motor.turn(180)
+        time.sleep(0.3)
+        self._snapshot("from left arm looking back")
+        if self.abort: return
+
+        self.log("--- STEP 7: Drive 2ft back to T-junction ---")
+        self.motor.move(T_ARM_DIST)
+        h_rad = math.radians(self._get_heading())
+        self.pos_x += T_ARM_DIST * math.sin(h_rad)
+        self.pos_y += T_ARM_DIST * math.cos(h_rad)
+        self._log_pos("Back at T-junction")
+        self._snapshot("T-junction center")
+        if self.abort: return
+
+        self.log("--- STEP 8: Continue to right arm ---")
+        self.motor.move(T_ARM_DIST)
+        h_rad = math.radians(self._get_heading())
+        self.pos_x += T_ARM_DIST * math.sin(h_rad)
+        self.pos_y += T_ARM_DIST * math.cos(h_rad)
+        self._log_pos("End of right arm")
+        self._snapshot("right arm end")
+        if self.abort: return
+
+        # =====================================================================
+        # RETURN TO ORIGIN
+        # =====================================================================
+        self.log("--- STEP 9: Turn 180°, drive back to T-junction ---")
+        self.motor.turn(180)
+        time.sleep(0.3)
+        self.motor.move(T_ARM_DIST)
+        h_rad = math.radians(self._get_heading())
+        self.pos_x += T_ARM_DIST * math.sin(h_rad)
+        self.pos_y += T_ARM_DIST * math.cos(h_rad)
+        self._log_pos("Back at T-junction")
+        if self.abort: return
+
+        self.log("--- STEP 10: Turn left 90° (face origin) ---")
+        self.motor.turn(-90)  # Now facing back toward origin
+        time.sleep(0.3)
+
+        self.log("--- STEP 11: Drive 6ft to origin ---")
+        self.motor.move(T_RETURN_DIST)
         self.pos_x = 0.0
         self.pos_y = 0.0
-        self._log_pos("Back at start")
+        self._log_pos("Back at origin")
+        if self.abort: return
 
-        self.motor.turn(180)  # Face forward
-        time.sleep(0.2)
+        self.log("--- STEP 12: Turn 180° to face forward ---")
+        self.motor.turn(180)
+        time.sleep(0.3)
 
         # Print results
         self._print_results()
@@ -445,14 +586,35 @@ def main():
     print("=" * 40)
 
     cv2.namedWindow('Tournament')
+    cv2.namedWindow('Depth')
 
     try:
         while True:
-            # Show camera feed with detections
-            img, _ = exp.cam.get_frames()
+            # Show camera feed with detections + depth map
+            img, depth_frame = exp.cam.get_frames()
             if img is not None:
+                # YOLO detections with depth labels
                 disp = exp.yolo.draw(img.copy())
+                dets = exp.yolo.detect(img, exp.cam.get_depth_at_box)
+                for d in dets:
+                    if d.depth_m > 0:
+                        depth_cm = d.depth_m * 100
+                        horiz_cm = depth_cm * math.cos(math.radians(ANGLE))
+                        depth_in = horiz_cm / 2.54
+                        cx, cy = d.center
+                        cv2.putText(disp, f"{depth_in:.0f}in", (cx - 20, cy - 10),
+                                   cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 0), 2)
                 cv2.imshow('Tournament', disp)
+
+                # Depth map visualization (LIDAR-style)
+                if depth_frame is not None:
+                    depth_img = np.asanyarray(depth_frame.get_data())
+                    # Normalize to 0-255 for visualization (0-3m range)
+                    depth_colormap = cv2.applyColorMap(
+                        cv2.convertScaleAbs(depth_img, alpha=0.08),  # Scale for 0-3m
+                        cv2.COLORMAP_JET
+                    )
+                    cv2.imshow('Depth', depth_colormap)
 
             key = cv2.waitKey(1) & 0xFF
 
