@@ -50,7 +50,7 @@ TURN_SETTLE = 0.0         # No pause - motors stop before returning
 # GAME PHASE CONSTANTS
 # =============================================================================
 EXIT_BOX_DIST = 12        # Drive 1 foot to exit starting box
-BLIND_DRIVE_INCHES = 7.48 # Proven value from final_test.py testing
+BLIND_DRIVE_INCHES = 6.3  # Reduced by ~1.2" (3cm less aggressive)
 BLIND_CENTER_TOLERANCE = 40  # Must be within 40px of center before blind drive
 
 # =============================================================================
@@ -794,8 +794,8 @@ class TournamentExploration:
             # Convert depth to horizontal distance
             horiz_cm = last_depth_cm * math.cos(math.radians(ANGLE))
             horiz_in = horiz_cm / 2.54
-            # Subtract camera-to-front offset, add small margin
-            drive_dist = horiz_in - 1.3 + 1.0  # 1" margin to ensure we reach it
+            # Subtract camera-to-front offset (reduced by ~1.2" / 3cm)
+            drive_dist = horiz_in - 1.3 - 0.2  # Was +1.0, now -0.2 (3cm less aggressive)
             drive_dist = max(3.0, min(12.0, drive_dist))  # Clamp to reasonable range
         else:
             drive_dist = BLIND_DRIVE_INCHES
@@ -1110,9 +1110,9 @@ class TournamentExploration:
                     last_color = color
 
                 # Calculate blind drive distance
-                # Drive to where zone edge was + 20cm margin into the zone
-                # (zones are short, their edge enters blind spot earlier than expected)
-                blind_drive_cm = last_horiz_cm + 20
+                # Drive to where zone edge was + 23cm margin into the zone
+                # (increased from 20cm - was 3cm short)
+                blind_drive_cm = last_horiz_cm + 23
                 blind_drive_in = blind_drive_cm / 2.54
                 blind_drive_in = max(3.0, min(25.0, blind_drive_in))  # Clamp 3-25"
 
@@ -1620,6 +1620,26 @@ class TournamentExploration:
 
         return cans_deposited
 
+    def emergency_stop(self):
+        """
+        Emergency stop - press S to abort.
+        Stops motors, opens claw, resets position to origin.
+        Keeps map data intact. Place robot at start position, then press G to resume.
+        """
+        self.log("=" * 50)
+        self.log("EMERGENCY STOP")
+        self.log("=" * 50)
+        self.abort = True
+        self.motor.stop()
+        self.claw.open()
+        time.sleep(0.3)
+        # Reset position (user will place robot at origin)
+        self.pos_x = 0.0
+        self.pos_y = 0.0
+        self.log("Motors stopped, claw opened, position reset to (0,0)")
+        self.log("Map data preserved. Place robot at start, press G to resume.")
+        self._print_results()
+
     def _remove_can_from_map(self, grabbed_color):
         """
         Remove a can of the specified color from our internal map.
@@ -1671,6 +1691,7 @@ def main():
     print("=" * 40)
     print("[E] - Run exploration")
     print("[G] - Game phase (grab nearest can)")
+    print("[S] - EMERGENCY STOP (keeps map)")
     print("[M] - Show learned data")
     print("[T] - Test detection (single frame)")
     print("[ESC] - Abort")
@@ -1726,6 +1747,8 @@ def main():
                     print(f"\n*** SUCCESS: Grabbed {grabbed.upper()} can! ***\n")
                 else:
                     print("\n*** FAILED to grab can ***\n")
+            elif key == ord('s'):
+                exp.emergency_stop()
             elif key == ord('m'):
                 exp._print_results()
             elif key == ord('t'):
