@@ -30,7 +30,8 @@ import math
 import numpy as np
 from config import (FRAME_WIDTH, FRAME_HEIGHT, ANGLE,
                     BLIND_SPOT_DEPTH_CM, STEERING_KP, MAX_STEERING,
-                    CENTER_TOLERANCE_PX, DRIVE_SPEED, BLUE_SAFETY_DISTANCE_M)
+                    CENTER_TOLERANCE_PX, DRIVE_SPEED, BLUE_SAFETY_DISTANCE_M,
+                    WHEEL_DIAMETER_INCHES, ENCODER_COUNTS_PER_REV)
 from depth import RealSenseCamera
 from yolo import YOLODetector
 from hsv import BlueBoundaryDetector
@@ -607,6 +608,23 @@ class TournamentExploration:
         turn_angle = self._normalize(target_angle - current_heading)
         return turn_angle
 
+    def _get_encoder_distance_inches(self):
+        """Calculate distance driven from encoder counts."""
+        left_counts = abs(self.motor._raven.get_motor_encoder(self.motor._L))
+        right_counts = abs(self.motor._raven.get_motor_encoder(self.motor._R))
+        avg_counts = (left_counts + right_counts) / 2
+        wheel_circumference = math.pi * WHEEL_DIAMETER_INCHES
+        distance = (avg_counts / ENCODER_COUNTS_PER_REV) * wheel_circumference
+        return distance
+
+    def _update_pos_from_encoders(self):
+        """Update position based on encoder counts since last reset."""
+        dist = self._get_encoder_distance_inches()
+        if dist > 0:
+            h = math.radians(self._get_heading())
+            self.pos_x += dist * math.sin(h)
+            self.pos_y += dist * math.cos(h)
+
     def _visual_approach(self, target_color=None):
         """
         Approach a can using visual feedback.
@@ -635,6 +653,8 @@ class TournamentExploration:
         last_depth_cm = 999
         last_color = target_color  # Start with target color
         loop_count = 0
+        start_time = time.time()
+        MAX_APPROACH_TIME = 15  # seconds
 
         # Steering constants (matched to final_test.py)
         APPROACH_STEERING_KP = 0.10
@@ -644,6 +664,13 @@ class TournamentExploration:
 
         while not self.abort:
             loop_count += 1
+
+            # Timeout check
+            if time.time() - start_time > MAX_APPROACH_TIME:
+                self.motor.stop()
+                self._update_pos_from_encoders()
+                self.log(f"  Approach TIMEOUT after {MAX_APPROACH_TIME}s - aborting")
+                return False, None, 0
 
             # FAST single-frame detection - FILTERED by target color if specified
             color, depth_cm, x_offset = self._fast_detect(target_color)
@@ -655,11 +682,13 @@ class TournamentExploration:
                 # If we were reasonably close, do blind drive to try to reach it
                 # Camera blind spot is ~35cm, but detection can fail earlier
                 if last_depth_cm <= 55:  # Within ~22 inches - close enough to try blind drive
+                    self._update_pos_from_encoders()
                     self.log(f"  Can lost at {last_depth_cm:.0f}cm - attempting blind drive")
                     return True, last_color, last_depth_cm
 
                 # Lost too far away - give a few frames to re-acquire
                 if lost_frames >= max_lost:
+                    self._update_pos_from_encoders()
                     self.log(f"  Can lost at {last_depth_cm:.0f}cm after {max_lost} frames - aborting")
                     return False, None, 0
 
@@ -697,6 +726,7 @@ class TournamentExploration:
                     color, depth_cm, x_offset = self._fast_detect(target_color)
                     if depth_cm is None:
                         # Lost can during centering - it's in the claw zone!
+                        self._update_pos_from_encoders()
                         self.log(f"    Can disappeared during centering - IN BLIND ZONE")
                         return True, last_color, last_depth_cm
 
@@ -704,6 +734,7 @@ class TournamentExploration:
                     last_depth_cm = depth_cm
 
                 # Now we're centered - proceed to blind drive
+                self._update_pos_from_encoders()
                 self.log(f"  CENTERED ({x_offset:+d}px) - BLIND DRIVE")
                 return True, color, depth_cm
 
@@ -742,6 +773,7 @@ class TournamentExploration:
             time.sleep(0.02)
 
         self.motor.stop()
+        self._update_pos_from_encoders()
         return False, None, 0
 
     def _blind_grab(self, last_depth_cm=None):
@@ -1016,9 +1048,18 @@ class TournamentExploration:
         last_color = target_color
         last_horiz_cm = 999
         loop_count = 0
+        start_time = time.time()
+        MAX_APPROACH_TIME = 20  # seconds (zones can be farther)
 
         while not self.abort:
             loop_count += 1
+
+            # Timeout check
+            if time.time() - start_time > MAX_APPROACH_TIME:
+                self.motor.stop()
+                self._update_pos_from_encoders()
+                self.log(f"  Zone approach TIMEOUT after {MAX_APPROACH_TIME}s")
+                return True, last_color  # Deposit here anyway
 
             color, depth_cm, x_offset = self._fast_detect_zone(target_color)
 
@@ -1026,6 +1067,7 @@ class TournamentExploration:
                 lost_frames += 1
                 if lost_frames >= max_lost:
                     self.motor.stop()
+                    self._update_pos_from_encoders()
                     self.log(f"  Zone lost - depositing here")
                     return True, last_color
                 time.sleep(0.02)
@@ -1070,7 +1112,9 @@ class TournamentExploration:
                 blind_drive_in = max(3.0, min(25.0, blind_drive_in))  # Clamp 3-25"
 
                 self.log(f"  CENTERED - blind driving {blind_drive_in:.1f}\" into zone")
+                self._update_pos_from_encoders()  # Update before blind drive
                 self.motor.move(blind_drive_in)
+                self._update_pos(blind_drive_in)  # Add blind drive distance
                 time.sleep(0.1)
 
                 return True, last_color
@@ -1099,6 +1143,7 @@ class TournamentExploration:
             time.sleep(0.02)
 
         self.motor.stop()
+        self._update_pos_from_encoders()
         return False, None
 
     def _deposit_at_zone(self):
