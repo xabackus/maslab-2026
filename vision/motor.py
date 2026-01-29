@@ -11,7 +11,8 @@ from adafruit_motor import stepper
 from adafruit_motorkit import MotorKit
 from config import (WHEEL_DIAMETER_INCHES, ENCODER_COUNTS_PER_REV,
                     TURN_MAX_SPEED, TURN_MIN_SPEED, MOVE_MAX_SPEED, MOVE_MIN_SPEED, HEADING_KP,
-                    LIFT_STEPS, LIFT_STEP_DELAY, LIFT_DISTANCE_CM)
+                    LIFT_STEPS, LIFT_STEP_DELAY, LIFT_DISTANCE_CM,
+                    LEAD_SCREW_CM_PER_REV, STEPPER_STEPS_PER_REV)
 
 COUNTS_PER_INCH = ENCODER_COUNTS_PER_REV / (math.pi * WHEEL_DIAMETER_INCHES)
 
@@ -138,6 +139,43 @@ class Motor:
 
             self._lift_up = False
             print("[LIFT] Lower complete")
+            return True
+
+        except Exception as e:
+            print(f"[LIFT] Error: {e}")
+            return False
+
+    def lift_cm(self, cm):
+        """
+        Lift claw by a specific distance in cm. Does NOT track full lift state.
+        Use for small adjustments (e.g., 2cm lift after grabbing).
+
+        Args:
+            cm: Distance to lift in centimeters (positive = up, negative = down)
+
+        Returns:
+            True if successful
+        """
+        if cm == 0:
+            return True
+
+        try:
+            self._init_stepper()
+
+            # Calculate steps: (cm / cm_per_rev) * steps_per_rev
+            steps = int(abs(cm) / LEAD_SCREW_CM_PER_REV * STEPPER_STEPS_PER_REV)
+            direction = stepper.FORWARD if cm > 0 else stepper.BACKWARD
+            dir_str = "UP" if cm > 0 else "DOWN"
+
+            est_time = steps * LIFT_STEP_DELAY
+            print(f"[LIFT] Moving {abs(cm):.1f}cm {dir_str} ({steps} steps, ~{est_time:.1f}s)...")
+
+            for i in range(steps):
+                self._stepper_kit.stepper1.onestep(direction=direction, style=stepper.DOUBLE)
+                time.sleep(LIFT_STEP_DELAY)
+
+            self._stepper_kit.stepper1.release()
+            print(f"[LIFT] {dir_str} {abs(cm):.1f}cm complete")
             return True
 
         except Exception as e:
