@@ -60,6 +60,16 @@ SEARCH_SURVEY_ANGLE = 30      # Survey left/right by this angle
 SEARCH_MAX_ATTEMPTS = 8       # Maximum search attempts before giving up
 SEARCH_DRIVE_SPEED = 25       # Speed while searching
 
+# =============================================================================
+# ARENA BOUNDARY - Stay on our half!
+# =============================================================================
+# Arena is ~20' x 10', divided by blue line into two 10' x 10' halves.
+# Our zones are on our side. Enemy zones are ILLEGAL to use.
+# Robot starts at (0,0). Our half extends roughly 10' (120") forward.
+# Zones beyond this are enemy zones - DO NOT TARGET THEM.
+OUR_HALF_MAX_Y = 110  # inches - zones beyond this Y are enemy territory
+OUR_HALF_MAX_DIST = 120  # inches - max distance from origin for our zones
+
 from claw import Claw
 
 
@@ -310,7 +320,7 @@ class TournamentExploration:
         self.log(f"    ★ NEW CAN {color.upper()} at ({obj_x:.0f}\", {obj_y:.0f}\") from origin")
 
     def _record_zone(self, zone, robot_heading):
-        """Record a zone with world position."""
+        """Record a zone with world position. Rejects enemy zones (too far from origin)."""
         color = zone['color']
 
         if color in self.zones_found:
@@ -321,6 +331,12 @@ class TournamentExploration:
         obj_x = self.pos_x + zone['depth_in'] * math.sin(h_rad)
         obj_y = self.pos_y + zone['depth_in'] * math.cos(h_rad)
 
+        # ENEMY ZONE CHECK: Is this zone on our half of the arena?
+        dist_from_origin = math.sqrt(obj_x**2 + obj_y**2)
+        if obj_y > OUR_HALF_MAX_Y or dist_from_origin > OUR_HALF_MAX_DIST:
+            self.log(f"    ⚠ IGNORED {color.upper()} zone at ({obj_x:.0f}\", {obj_y:.0f}\") - ENEMY TERRITORY!")
+            return
+
         self.zones_found[color] = {
             'world_x': obj_x,
             'world_y': obj_y,
@@ -328,7 +344,7 @@ class TournamentExploration:
             'distance': zone['depth_in'],
             'seen_from': (self.pos_x, self.pos_y),
         }
-        self.log(f"    ★ RECORDED {color.upper()} zone at ({obj_x:.0f}\", {obj_y:.0f}\")")
+        self.log(f"    ★ RECORDED {color.upper()} zone at ({obj_x:.0f}\", {obj_y:.0f}\") - OUR ZONE")
 
     # =========================================================================
     # EXPLORATION (LINEAR PATTERN)
@@ -790,6 +806,7 @@ class TournamentExploration:
     def _fast_detect_zone(self, target_color=None):
         """
         Fast single-frame detection for zones.
+        Filters out zones that appear to be in enemy territory.
 
         Args:
             target_color: If specified, prefer this color zone. If not visible,
@@ -803,8 +820,32 @@ class TournamentExploration:
 
         dets = self.yolo.detect(img, self.cam.get_depth_at_box)
 
-        # Find zones
-        zones = [d for d in dets if d.is_zone and d.depth_m > 0]
+        # Find zones and filter out enemy territory
+        zones = []
+        current_heading = self._get_heading()
+        for d in dets:
+            if not d.is_zone or d.depth_m <= 0:
+                continue
+
+            # Estimate world position of this zone
+            depth_cm = d.depth_m * 100
+            horiz_cm = depth_cm * math.cos(math.radians(ANGLE))
+            depth_in = horiz_cm / 2.54
+            x_off = d.center[0] - FRAME_WIDTH // 2
+            angle_off = (x_off / (FRAME_WIDTH / 2)) * 30
+            world_angle = self._normalize(current_heading + angle_off)
+            h_rad = math.radians(world_angle)
+            zone_x = self.pos_x + depth_in * math.sin(h_rad)
+            zone_y = self.pos_y + depth_in * math.cos(h_rad)
+
+            # Check if this zone is on OUR side
+            dist_from_origin = math.sqrt(zone_x**2 + zone_y**2)
+            if zone_y > OUR_HALF_MAX_Y or dist_from_origin > OUR_HALF_MAX_DIST:
+                # This is an ENEMY zone - skip it!
+                continue
+
+            zones.append(d)
+
         if not zones:
             return None, None, None
 
@@ -813,7 +854,7 @@ class TournamentExploration:
             target_zones = [d for d in zones if d.class_name.replace('_zone', '') == target_color]
             if target_zones:
                 zones = target_zones  # Use only target color zones
-            # If no target zones, fall back to any zone (better than nothing)
+            # If no target zones, fall back to any zone on our side
 
         best = min(zones, key=lambda d: d.depth_m)  # Closest zone
         depth_cm = best.depth_m * 100
@@ -835,18 +876,27 @@ class TournamentExploration:
 
     def _visual_approach_zone(self, target_color=None):
         """
-        Approach a zone using visual feedback. Same logic as can approach.
+        Approach a zone using visual feedback with DISTANCE-BASED stopping.
+
+        Unlike cans, zones are large and stay visible - no blind spot issue.
+        We stop when we're close enough (TARGET_DISTANCE), not when zone disappears.
 
         Args:
             target_color: Preferred zone color. Will fall back to any zone if
                          target color not visible.
 
-        Returns (success, color) when zone reaches blind spot.
+        Returns (success, color) when at zone.
         """
+        # Zone approach parameters (from final_test.py)
+        TARGET_DISTANCE_CM = 25  # Stop when ~10 inches (25cm) from zone edge
+        STEERING_KP = 0.10
+        MAX_STEERING = 8
+        CENTER_TOLERANCE = 40
+
         if target_color:
-            self.log(f"Starting visual approach to {target_color.upper()} zone...")
+            self.log(f"Starting visual approach to {target_color.upper()} zone (stop at {TARGET_DISTANCE_CM}cm)...")
         else:
-            self.log("Starting visual approach to zone...")
+            self.log(f"Starting visual approach to zone (stop at {TARGET_DISTANCE_CM}cm)...")
 
         # Reset encoders
         self.motor._init()
@@ -854,15 +904,9 @@ class TournamentExploration:
         self.motor._raven.set_motor_encoder(self.motor._R, 0)
 
         lost_frames = 0
-        max_lost = 5
-        last_depth_cm = 999
+        max_lost = 10  # More tolerance for zones (they're bigger)
         last_color = target_color
         loop_count = 0
-
-        APPROACH_STEERING_KP = 0.10
-        APPROACH_MAX_STEERING = 8
-        ENCODER_KP = 0.01
-        MAX_ENCODER_COR = 3
 
         while not self.abort:
             loop_count += 1
@@ -871,80 +915,45 @@ class TournamentExploration:
 
             if depth_cm is None:
                 lost_frames += 1
-
-                # If we were close when we lost it, it's in the blind spot
-                if last_depth_cm <= 50:
-                    self.motor.stop()
-                    self.log(f"  Zone disappeared at {last_depth_cm:.0f}cm - IN BLIND SPOT")
-                    return True, last_color
-
                 if lost_frames >= max_lost:
                     self.motor.stop()
-                    self.log(f"  Zone lost after {max_lost} frames - aborting")
-                    return False, None
+                    self.log(f"  Zone lost - depositing here")
+                    return True, last_color  # Deposit where we are
                 time.sleep(0.02)
                 continue
 
             lost_frames = 0
-            last_depth_cm = depth_cm
             last_color = color
 
-            # Check if at blind spot threshold
-            if depth_cm <= BLIND_SPOT_DEPTH_CM:
-                # Center before going blind
+            # Convert to horizontal distance
+            horiz_cm = depth_cm * math.cos(math.radians(ANGLE))
+
+            # DISTANCE-BASED STOP: Are we close enough?
+            if horiz_cm <= TARGET_DISTANCE_CM:
                 self.motor.stop()
-                self.log(f"  At blind spot ({depth_cm:.0f}cm) - CENTERING...")
-
-                center_attempts = 0
-                while abs(x_offset) > BLIND_CENTER_TOLERANCE and center_attempts < 50:
-                    center_attempts += 1
-                    turn_amount = -x_offset * 0.03
-                    turn_amount = max(-8, min(8, turn_amount))
-                    if abs(turn_amount) < 1:
-                        turn_amount = 1 if x_offset < 0 else -1
-
-                    self.motor.turn(turn_amount)
-                    time.sleep(0.1)
-
-                    color, depth_cm, x_offset = self._fast_detect_zone(target_color)
-                    if depth_cm is None:
-                        self.log(f"    Zone disappeared during centering - IN ZONE")
-                        return True, last_color
-                    last_color = color
-                    last_depth_cm = depth_cm
-
-                self.log(f"  CENTERED on {color} zone - proceeding")
+                self.log(f"  ARRIVED at {color} zone ({horiz_cm:.0f}cm horizontal)")
                 return True, color
 
             # Visual steering
-            steering = -x_offset * APPROACH_STEERING_KP
-            steering = max(-APPROACH_MAX_STEERING, min(APPROACH_MAX_STEERING, steering))
+            steering = -x_offset * STEERING_KP
+            steering = max(-MAX_STEERING, min(MAX_STEERING, steering))
 
-            # Encoder correction
-            left_counts = abs(self.motor._raven.get_motor_encoder(self.motor._L))
-            right_counts = abs(self.motor._raven.get_motor_encoder(self.motor._R))
-            encoder_diff = right_counts - left_counts
-            encoder_cor = encoder_diff * ENCODER_KP
-            encoder_cor = max(-MAX_ENCODER_COR, min(MAX_ENCODER_COR, encoder_cor))
-
-            # Speed based on distance
-            if depth_cm > 60:
-                speed = 35
-            elif depth_cm > 45:
-                speed = 25
+            # Speed based on distance (slow down as we approach)
+            if horiz_cm > 80:
+                speed = 30
+            elif horiz_cm > 50:
+                speed = 22
             else:
-                speed = 18
+                speed = 15  # Slow for final approach
 
-            left_speed = speed + encoder_cor - steering
-            right_speed = speed - encoder_cor + steering
-            left_speed = max(0, min(100, left_speed))
-            right_speed = max(0, min(100, right_speed))
+            left_speed = max(0, min(100, speed - steering))
+            right_speed = max(0, min(100, speed + steering))
 
             self.motor._raven.set_motor_speed_factor(self.motor._L, left_speed, reverse=True)
             self.motor._raven.set_motor_speed_factor(self.motor._R, right_speed, reverse=False)
 
-            if loop_count % 10 == 0:
-                self.log(f"  Zone {depth_cm:.0f}cm x={x_offset:+d}")
+            if loop_count % 15 == 0:
+                self.log(f"  Zone {horiz_cm:.0f}cm x={x_offset:+d} spd={speed}")
 
             time.sleep(0.02)
 
@@ -952,22 +961,27 @@ class TournamentExploration:
         return False, None
 
     def _deposit_at_zone(self):
-        """Drive into zone, release can, back up."""
-        self.log(f"Depositing: blind drive {BLIND_DRIVE_INCHES:.1f}\" into zone...")
+        """
+        Release can at zone. We're already AT the zone (distance-based approach).
+        Just open claw and back up - NO blind drive needed!
+        """
+        self.log("Depositing can at zone...")
 
-        # Blind drive into zone
-        self.motor.move(BLIND_DRIVE_INCHES)
-        self._update_pos(BLIND_DRIVE_INCHES)
+        # Small nudge forward to ensure we're in the zone
+        nudge_dist = 3.0  # Just 3 inches
+        self.log(f"  Nudging {nudge_dist}\" into zone...")
+        self.motor.move(nudge_dist)
+        self._update_pos(nudge_dist)
         time.sleep(0.1)
 
         # Release can
-        self.log("Releasing can...")
+        self.log("  Releasing can...")
         self.claw.open()
         time.sleep(0.3)
 
         # Back up to clear the can
-        backup_dist = 6.0  # Back up 6 inches
-        self.log(f"Backing up {backup_dist}\"...")
+        backup_dist = 8.0  # Back up 8 inches
+        self.log(f"  Backing up {backup_dist}\"...")
         self.motor.move(-backup_dist)
         self._update_pos(-backup_dist)
         time.sleep(0.1)
