@@ -18,8 +18,6 @@ Windows:
 
 Controls:
     [E] - Run exploration
-    [G] - Game phase (use map + visual)
-    [S] - EMERGENCY STOP (open claw, reset position)
     [M] - Show learned data
     [T] - Test detection
     [ESC] - Abort
@@ -243,9 +241,6 @@ class TournamentExploration:
             cv2.imshow('Camera', disp)
             cv2.waitKey(1)
 
-        # Get all zone detections first (for filtering cans inside zones)
-        zone_dets = [d for d in dets if d.is_zone]
-
         for d in dets:
             if d.depth_m <= 0:
                 continue
@@ -270,10 +265,6 @@ class TournamentExploration:
             }
 
             if d.is_can:
-                # Skip cans that are inside zones
-                if zone_dets and self._is_can_inside_zone(d, zone_dets):
-                    self.log(f"    Skipping {obj['color']} can - inside zone")
-                    continue
                 cans.append(obj)
             elif d.is_zone:
                 zones.append(obj)
@@ -564,36 +555,9 @@ class TournamentExploration:
             return best['color'], best
         return None, None
 
-    def _is_can_inside_zone(self, can_det, zone_dets):
-        """
-        Check if a can detection overlaps with any zone detection.
-        A can is "inside" a zone if their bounding boxes overlap significantly.
-
-        Args:
-            can_det: Can detection object
-            zone_dets: List of zone detection objects
-
-        Returns True if can appears to be inside a zone.
-        """
-        cx, cy, cw, ch = can_det.bbox
-        can_center_x = cx + cw // 2
-        can_bottom_y = cy + ch  # Bottom of can bbox
-
-        for zone in zone_dets:
-            zx, zy, zw, zh = zone.bbox
-
-            # Check if can's center X is within zone's X range
-            # and can's bottom is within or below zone's top
-            if (zx <= can_center_x <= zx + zw and
-                can_bottom_y >= zy):  # Can bottom is at or below zone top
-                return True
-
-        return False
-
     def _fast_detect(self, target_color=None):
         """
         Fast single-frame detection for approach loop.
-        FILTERS OUT cans that appear to be inside zones.
 
         Args:
             target_color: If specified, only detect cans of this color.
@@ -607,26 +571,12 @@ class TournamentExploration:
 
         dets = self.yolo.detect(img, self.cam.get_depth_at_box)
 
-        # Get all zones in frame (for filtering cans inside zones)
-        zones = [d for d in dets if d.is_zone]
-
         # Find cans, optionally filtered by color
         cans = [d for d in dets if d.is_can and d.depth_m > 0]
 
         if target_color:
             # Filter to only target color
             cans = [d for d in cans if d.class_name.replace('_can', '') == target_color]
-
-        # FILTER OUT cans that are inside zones
-        if zones:
-            filtered_cans = []
-            for can in cans:
-                if self._is_can_inside_zone(can, zones):
-                    color = can.class_name.replace('_can', '')
-                    self.log(f"  Skipping {color} can - inside zone")
-                else:
-                    filtered_cans.append(can)
-            cans = filtered_cans
 
         if not cans:
             return None, None, None
@@ -1229,7 +1179,6 @@ class TournamentExploration:
         Update map based on what robot currently sees.
         Removes cans from map if we're looking at that area and don't see them.
         Adds new cans if we see them.
-        FILTERS OUT cans that are inside zones.
         """
         img, depth_frame = self.cam.get_frames()
         if img is None:
@@ -1238,21 +1187,15 @@ class TournamentExploration:
         dets = self.yolo.detect(img, self.cam.get_depth_at_box)
         current_heading = self._get_heading()
 
-        # Get zone detections for filtering cans inside zones
-        zone_dets = [d for d in dets if d.is_zone]
-
         # Calculate the area we're currently looking at (cone of vision)
         # Camera FOV is roughly 60 degrees total (30 left, 30 right)
         view_angle_left = self._normalize(current_heading - 30)
         view_angle_right = self._normalize(current_heading + 30)
 
-        # Get all cans we currently see (excluding those inside zones)
+        # Get all cans we currently see
         seen_cans = []
         for d in dets:
             if d.is_can and d.depth_m > 0:
-                # Skip cans inside zones
-                if zone_dets and self._is_can_inside_zone(d, zone_dets):
-                    continue
                 depth_cm = d.depth_m * 100
                 horiz_cm = depth_cm * math.cos(math.radians(ANGLE))
                 depth_in = horiz_cm / 2.54
@@ -1505,50 +1448,56 @@ class TournamentExploration:
             self._update_visible_area()
 
             # =====================================================
-            # STEP 1: FIND A CAN (use map, verify with visual)
+            # STEP 1: FIND A CAN (and LOCK onto its color)
             # =====================================================
             self.log("--- STEP 1: Finding a can ---")
 
-            target_color = None
-            depth_cm = None
+            target_color = None  # The color we're locked onto
 
             # First check if we see a can right now
             color, depth_cm, x_offset = self._fast_detect()
 
             if depth_cm is not None:
+                # Lock onto this can's color
                 target_color = color
-                self.log(f"  Can visible: {target_color.upper()} at {depth_cm:.0f}cm")
+                self.log(f"  LOCKED onto {target_color.upper()} can at {depth_cm:.0f}cm")
             else:
-                # No can visible - use map to turn toward nearest can
-                hint_color, hint_can = self._find_nearest_can()
+                # No can in view - check known cans or search
+                target_color, target_can = self._find_nearest_can()
 
-                if hint_can is not None:
-                    turn_angle = self._angle_to_target(hint_can['world_x'], hint_can['world_y'])
-                    self.log(f"  Map: {hint_color.upper()} can at ({hint_can['world_x']:.0f}\", {hint_can['world_y']:.0f}\")")
-                    self.log(f"  Turning {turn_angle:.0f}° toward it...")
+                if target_can is not None:
+                    # Navigate toward known can (already locked onto target_color from map)
+                    turn_angle = self._angle_to_target(target_can['world_x'], target_can['world_y'])
+                    self.log(f"  LOCKED onto {target_color.upper()} (from map), turning {turn_angle:.0f}°")
                     if abs(turn_angle) > 5:
                         self.motor.turn(turn_angle)
-                    target_color = hint_color
+                        time.sleep(0.15)
 
-                    # Check if we see it now after turning
-                    color, depth_cm, x_offset = self._fast_detect()
-                    if depth_cm is not None:
-                        target_color = color
-                        self.log(f"  Now visible: {target_color.upper()} at {depth_cm:.0f}cm")
-                else:
-                    # No cans in map - do a simple search
-                    self.log("  No cans in map - searching...")
+                    # Drive partway
+                    target_dist = math.sqrt((target_can['world_x'] - self.pos_x)**2 +
+                                          (target_can['world_y'] - self.pos_y)**2)
+                    drive_dist = max(0, target_dist - 24)
+                    if drive_dist > 6:
+                        self.log(f"  Driving {drive_dist:.0f}\" toward {target_color} can")
+                        self.motor.move(drive_dist)
+                        self._update_pos(drive_dist)
+                        self._update_map()
+
+                    # Check if we see the TARGET COLOR can now
+                    color, depth_cm, x_offset = self._fast_detect(target_color)
+
+                if depth_cm is None:
+                    # Still no can - run search pattern (returns any can)
+                    self.log("  Running search pattern...")
                     color, depth_cm, x_offset = self._search_for_can()
-                    if depth_cm is not None:
-                        target_color = color
+                    if depth_cm is None:
+                        self.log("  No cans found - game complete!")
+                        break
+                    # Lock onto whatever color we found
+                    target_color = color
+                    self.log(f"  LOCKED onto {target_color.upper()} (from search)")
 
-            # If still no can, turn 90° and retry
-            if target_color is None:
-                self.log("  No can found - turning 90° and retrying...")
-                self.motor.turn(90)
-                continue
-
-            self.log(f"  Target: {target_color.upper()}")
+            self.log(f"  Target: {target_color.upper()} can at {depth_cm:.0f}cm")
 
             # =====================================================
             # STEP 2: APPROACH AND GRAB CAN (locked onto target_color)
@@ -1602,31 +1551,23 @@ class TournamentExploration:
             else:
                 self.log(f"  No {grabbed_color} zone in map - will search visually")
 
-            # Move forward a bit before visual search (helps camera see zone)
-            self.log("  Moving 3\" forward before visual search...")
-            self.motor.move(3)
-            self._update_pos(3)
-
             # Survey for zone - ONLY accept matching color if we know it exists
             matching_zone_exists = grabbed_color in self.zones_found
             zone_found = self._search_for_zone(grabbed_color, strict=matching_zone_exists)
 
-            # If not found, move forward and try again (3" at a time, up to 24")
+            # If not found, move forward and try again (up to 24")
             if not zone_found:
                 self.log("  No zone visible - searching forward...")
-                for search_step in range(8):  # Max 8 x 3" = 24"
-                    # Update map with what we see
-                    self._update_visible_area()
-
+                for search_step in range(3):  # Max 3 x 8" = 24"
                     # Check blue safety before moving
                     is_safe, blue_dist = self._check_blue_safe()
                     if not is_safe:
                         self.log(f"  Blue line at {blue_dist*100:.0f}cm - stopping search")
                         break
 
-                    self.log(f"  Moving forward 3\" (step {search_step + 1}/8)...")
-                    self.motor.move(3)
-                    self._update_pos(3)
+                    self.log(f"  Moving forward 8\" (step {search_step + 1}/3)...")
+                    self.motor.move(8)
+                    self._update_pos(8)
 
                     zone_found = self._search_for_zone(grabbed_color, strict=matching_zone_exists)
                     if zone_found:
@@ -1655,33 +1596,14 @@ class TournamentExploration:
                 continue
 
             # =====================================================
-            # STEP 5: DEPOSIT (check for existing cans first)
+            # STEP 5: DEPOSIT
             # =====================================================
             self.log("--- STEP 5: Depositing ---")
-
-            # Check if there are already cans in this zone area
-            has_cans, can_info = self._check_zone_has_cans()
-            if has_cans:
-                self.log(f"  Zone has existing {can_info['color']} can at {can_info['depth_cm']:.0f}cm")
-                self.log(f"  Shifting slightly to avoid collision...")
-                self.motor.turn(15)  # Turn 15° to deposit beside existing can
-
             self._deposit_at_zone()
 
             cans_deposited += 1
             self.log(f"\n*** CAN #{cans_deposited} DEPOSITED in {zone_color} zone! ***\n")
 
-            # =====================================================
-            # STEP 6: RESET FOR NEXT CAN
-            # =====================================================
-            self.log("--- STEP 6: Resetting for next can ---")
-            # Turn 180° (facing into zone, need to face arena)
-            self.log("  Turning 180° to face arena...")
-            self.motor.turn(180)
-            # Move forward a bit into arena
-            self.log("  Moving 6\" into arena...")
-            self.motor.move(6)
-            self._update_pos(6)
             # Update map
             self._update_visible_area()
             self._update_map()
@@ -1693,61 +1615,6 @@ class TournamentExploration:
         self.log("=" * 50)
 
         return cans_deposited
-
-    def _check_zone_has_cans(self, target_color=None):
-        """
-        Check if there are cans already in/near the zone we're approaching.
-        This helps avoid depositing on top of existing cans.
-
-        Returns (has_cans, can_info) where can_info has color and position if found.
-        """
-        img, _ = self.cam.get_frames()
-        if img is None:
-            return False, None
-
-        dets = self.yolo.detect(img, self.cam.get_depth_at_box)
-
-        # Look for cans that are CLOSE (within 40cm = in/near zone)
-        for d in dets:
-            if d.is_can and d.depth_m > 0 and d.depth_m < 0.4:  # Within 40cm
-                depth_cm = d.depth_m * 100
-                color = d.class_name.replace('_can', '')
-                self.log(f"  WARNING: {color.upper()} can detected at {depth_cm:.0f}cm (in zone area)")
-                return True, {'color': color, 'depth_cm': depth_cm}
-
-        return False, None
-
-    def emergency_stop(self):
-        """
-        EMERGENCY STOP - Panic button.
-
-        1. Stops motors immediately
-        2. Opens claw (releases any held can)
-        3. Resets position to (0, 0) - user will manually reposition robot
-        4. Keeps map data intact
-
-        After pressing S, manually place robot at starting position,
-        then press G to resume game mode.
-        """
-        self.log("=" * 50)
-        self.log("!!! EMERGENCY STOP !!!")
-        self.log("=" * 50)
-
-        # Stop everything
-        self.motor.stop()
-        self.claw.open()
-        time.sleep(0.3)
-
-        # Reset position (user will place robot at origin)
-        self.pos_x = 0.0
-        self.pos_y = 0.0
-
-        self.log("Motors stopped, claw opened")
-        self.log("Position reset to (0, 0)")
-        self.log("")
-        self.log(">>> Place robot at starting position <<<")
-        self.log(">>> Press G to resume game mode <<<")
-        self.log("=" * 50)
 
     def _remove_can_from_map(self, grabbed_color):
         """
@@ -1798,12 +1665,11 @@ def main():
     print("\n" + "=" * 40)
     print("TOURNAMENT MODE")
     print("=" * 40)
-    print("[E] - Run exploration (30s)")
-    print("[G] - Game phase (map + visual)")
-    print("[S] - EMERGENCY STOP (open claw, reset position)")
+    print("[E] - Run exploration")
+    print("[G] - Game phase (grab nearest can)")
     print("[M] - Show learned data")
-    print("[T] - Test detection")
-    print("[ESC] - Abort current action")
+    print("[T] - Test detection (single frame)")
+    print("[ESC] - Abort")
     print("[Q] - Quit")
     print("=" * 40)
 
@@ -1851,11 +1717,11 @@ def main():
                 exp.explore()
             elif key == ord('g'):
                 exp.abort = False
-                count = exp.game_phase()
-                print(f"\n*** Game phase: {count} cans deposited ***\n")
-            elif key == ord('s'):
-                exp.abort = True
-                exp.emergency_stop()
+                grabbed = exp.game_phase()
+                if grabbed:
+                    print(f"\n*** SUCCESS: Grabbed {grabbed.upper()} can! ***\n")
+                else:
+                    print("\n*** FAILED to grab can ***\n")
             elif key == ord('m'):
                 exp._print_results()
             elif key == ord('t'):
