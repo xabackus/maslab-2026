@@ -3,11 +3,12 @@ MASLAB 2026 Tournament - Exploration Phase
 
 EXPLORATION (Linear 3-stop pattern):
     1. Snapshot forward (at origin)
-    2. Drive 3ft → snapshot forward → scan left/right
-    3. Drive 3ft → snapshot forward → scan left/right (at 6ft)
-    4. Drive 3ft → snapshot forward → scan left/right (at 9ft)
-    5. Turn 180°, drive 9ft back to origin
+    2. Drive 2'9" → snapshot forward → scan left/right (at 33")
+    3. Drive 2'9" → snapshot forward → scan left/right (at 66")
+    4. Drive 2'9" → snapshot forward → scan left/right (at 99")
+    5. Turn 180°, drive 99" back to origin
     6. Turn 180° to face the board
+    7. Correct heading to exactly 0°
 
 Windows:
     - Tournament: YOLO detections + depth labels
@@ -35,10 +36,11 @@ from motor import Motor
 # =============================================================================
 # LINEAR EXPLORATION CONSTANTS (all distances in inches)
 # =============================================================================
-STEP_DIST = 36            # Distance per step: 3 feet
+STEP_DIST = 33            # Distance per step: 2ft 9in
 NUM_STEPS = 3             # Number of forward steps
-RETURN_DIST = 108         # Return distance: 9 feet (3 steps × 3ft)
-SCAN_PAUSE = 0.5          # Pause time for snapshot
+RETURN_DIST = 99          # Return distance: 3 steps × 33in
+SCAN_PAUSE = 0.3          # Pause time for snapshot (reduced for speed)
+TURN_SETTLE = 0.15        # Settle time after turn (reduced for speed)
 
 from claw import Claw
 
@@ -325,10 +327,11 @@ class TournamentExploration:
         """
         LINEAR 3-STOP EXPLORATION:
         1. Snapshot forward (at origin)
-        2. Drive 3ft → snapshot forward → scan left/right
-        3. Repeat for 3 stops total (at 3ft, 6ft, 9ft)
-        4. Turn 180°, drive 9ft back to origin
+        2. Drive 2'9" → snapshot forward → scan left/right
+        3. Repeat for 3 stops total (at 33", 66", 99")
+        4. Turn 180°, drive 99" back to origin
         5. Turn 180° to face the board
+        6. Correct heading to exactly 0°
         """
         self.log("=" * 50)
         self.log("LINEAR EXPLORATION START")
@@ -337,7 +340,7 @@ class TournamentExploration:
         # Open claw first
         self.log("Opening claw...")
         self.claw.open()
-        time.sleep(0.5)
+        time.sleep(0.2)
 
         # Reset
         self.cans_found = {}
@@ -355,7 +358,7 @@ class TournamentExploration:
         # INITIAL SNAPSHOT AT ORIGIN
         # =====================================================================
         self.log("--- Snapshot at origin ---")
-        self._snapshot("origin (0ft)")
+        self._snapshot("origin")
         if self.abort: return
 
         # =====================================================================
@@ -364,57 +367,66 @@ class TournamentExploration:
         for step in range(1, NUM_STEPS + 1):
             if self.abort: return
 
-            dist_ft = step * 3
-            self.log(f"--- STEP {step}: Drive to {dist_ft}ft ---")
+            dist_in = step * STEP_DIST
+            self.log(f"--- STEP {step}: Drive to {dist_in}\" ---")
 
             # Drive forward
             self.motor.move(STEP_DIST)
             self._update_pos(STEP_DIST)
-            self._log_pos(f"At {dist_ft}ft")
+            self._log_pos(f"At {dist_in}\"")
 
             # Snapshot forward
-            self._snapshot(f"forward ({dist_ft}ft)")
+            self._snapshot(f"forward ({dist_in}\")")
             if self.abort: return
 
             # Scan left
             self.log(f"  Scanning left...")
             self.motor.turn(-90)
-            time.sleep(0.3)
-            self._snapshot(f"left ({dist_ft}ft)")
+            time.sleep(TURN_SETTLE)
+            self._snapshot(f"left ({dist_in}\")")
             if self.abort: return
 
             # Scan right (turn 180° from left = now facing right)
             self.log(f"  Scanning right...")
             self.motor.turn(180)
-            time.sleep(0.3)
-            self._snapshot(f"right ({dist_ft}ft)")
+            time.sleep(TURN_SETTLE)
+            self._snapshot(f"right ({dist_in}\")")
             if self.abort: return
 
             # Return to forward (turn -90° from right = back to forward)
             self.log(f"  Returning to forward...")
             self.motor.turn(-90)
-            time.sleep(0.3)
+            time.sleep(TURN_SETTLE)
 
         # =====================================================================
         # RETURN TO ORIGIN
         # =====================================================================
         self.log("--- Turning 180° to face origin ---")
         self.motor.turn(180)
-        time.sleep(0.3)
+        time.sleep(TURN_SETTLE)
         if self.abort: return
 
-        self.log(f"--- Driving {RETURN_DIST}in back to origin ---")
+        self.log(f"--- Driving {RETURN_DIST}\" back to origin ---")
         self.motor.move(RETURN_DIST)
-        self._update_pos(RETURN_DIST)
+        # Reset position to origin (encoder-based return should be accurate)
+        self.pos_x = 0.0
+        self.pos_y = 0.0
         self._log_pos("Back at origin")
         if self.abort: return
 
         # =====================================================================
-        # FACE THE BOARD
+        # FACE THE BOARD + HEADING CORRECTION
         # =====================================================================
         self.log("--- Turning 180° to face the board ---")
         self.motor.turn(180)
-        time.sleep(0.3)
+        time.sleep(TURN_SETTLE)
+
+        # Correct heading to exactly 0° (compensate for accumulated error)
+        final_heading = self._get_heading()
+        if abs(final_heading) > 2:
+            self.log(f"  Heading correction: {final_heading:.1f}° -> 0°")
+            self.motor.turn(-final_heading)
+            time.sleep(TURN_SETTLE)
 
         self._log_pos("FINAL")
 
