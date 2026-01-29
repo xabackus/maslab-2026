@@ -32,7 +32,7 @@ USE_STEPPER_2 = False
 STEP_DELAY = 0.002
 
 # --- CALIBRATION ---
-TOTAL_TRAVEL_CM = 7.5          # Your elevator's full travel distance
+TOTAL_TRAVEL_CM = 7.6          # Measured full travel distance
 STEPS_PER_CM = None            # SET THIS AFTER CALIBRATION (e.g., 250)
 
 # --- SAFETY ---
@@ -79,6 +79,7 @@ def main():
     print("\n--- ELEVATOR + CLAW TEST ---")
     print("ELEVATOR: 'f'=up, 'b'=down, 'd'=STOP")
     print("          'h'=set HOME, '1'=CALIBRATE")
+    print("PRESETS:  '2'=down 2cm, '3'=down 3cm, '7'=down 7cm (full)")
     print("CLAW:     'o'=open, 'c'=close")
     print("          'q'=quit")
 
@@ -125,6 +126,44 @@ def main():
                 print("Press 'd' when at top")
                 print("="*40)
                 current_position = 0
+
+            # --- PRESET DISTANCES (down by X cm) ---
+            preset_cm = None
+            if char == '2':
+                preset_cm = 2
+            elif char == '3':
+                preset_cm = 3
+            elif char == '7':
+                preset_cm = 7
+
+            if preset_cm and calibrated:
+                target_steps = int(preset_cm * STEPS_PER_CM)
+                print(f"\n>>> MOVING DOWN {preset_cm}cm ({target_steps} steps)...")
+
+                steps_taken = 0
+                hit_limit = False
+
+                while steps_taken < target_steps:
+                    # Safety check
+                    if current_position <= min_steps:
+                        print(f"\n>>> SAFETY LIMIT! Stopped at {MIN_MARGIN_CM}cm from bottom")
+                        hit_limit = True
+                        break
+
+                    active_stepper.onestep(direction=stepper.BACKWARD, style=stepper.DOUBLE)
+                    time.sleep(STEP_DELAY)
+                    steps_taken += 1
+                    current_position -= 1
+
+                active_stepper.release()
+                actual_cm = steps_taken / STEPS_PER_CM
+                print(f">>> Done: {steps_taken} steps ({actual_cm:.2f}cm)")
+                print(f"Position: {current_position} steps")
+                if hit_limit:
+                    print("(Hit safety limit)")
+
+            elif preset_cm and not calibrated:
+                print("\n>>> Need to calibrate first! Press '1'")
 
             # --- ELEVATOR ---
             direction = None
