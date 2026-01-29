@@ -50,8 +50,12 @@ TURN_SETTLE = 0.0         # No pause - motors stop before returning
 # GAME PHASE CONSTANTS
 # =============================================================================
 EXIT_BOX_DIST = 12        # Drive 1 foot to exit starting box
-BLIND_DRIVE_INCHES = 7.48 # Proven value from final_test.py testing
 BLIND_CENTER_TOLERANCE = 40  # Must be within 40px of center before blind drive
+
+# Camera geometry for blind drive calculation
+CAMERA_HEIGHT_INCHES = 18.5   # Camera is 18.5" off the ground
+CAMERA_ANGLE_DEG = 58.5       # Camera angled 58.5° below horizontal
+VISUAL_CUTOFF_CM = 36         # Switch to blind drive when lidar reads this
 
 # =============================================================================
 # SEARCH PATTERN CONSTANTS
@@ -625,180 +629,123 @@ class TournamentExploration:
             self.pos_x += dist * math.sin(h)
             self.pos_y += dist * math.cos(h)
 
-    def _visual_approach(self, target_color=None):
+    def _visual_servo(self, target_color):
         """
-        Approach a can using visual feedback.
+        Visual servo loop: drive toward can while continuously monitoring camera.
 
-        Args:
-            target_color: If specified, only track cans of this color.
-                         LOCKS onto this color throughout the approach.
+        Runs motors and camera simultaneously. Steers toward can until:
+        - Lidar reads ≤36cm → return for blind drive
+        - Can disappears → return for blind drive at last known position
 
-        Returns (success, color, final_depth_cm) when can reaches blind spot.
-
-        Uses STOP-TURN-DRIVE approach that's robust to low camera framerate:
-        1. Stop and detect
-        2. Turn to center the can
-        3. Drive straight for a short distance
-        4. Repeat until close enough for blind drive
+        Returns (success, last_depth_cm, last_x_offset)
         """
-        if target_color:
-            self.log(f"Starting visual approach to {target_color.upper()} can...")
-        else:
-            self.log("Starting visual approach...")
+        self.log(f"  Visual servo to {target_color.upper()}...")
 
         last_depth_cm = 999
         last_x_offset = 0
-        last_color = target_color
         start_time = time.time()
-        MAX_APPROACH_TIME = 20  # seconds
-        lost_count = 0
-        max_lost = 3
 
-        # Approach parameters
-        CENTER_TOLERANCE_PX = 50  # Acceptable centering (pixels from center)
-        DRIVE_CHUNK_INCHES = 6    # Drive this far between corrections
+        # Steering parameters
+        STEER_KP = 0.08  # Proportional gain for steering
+        MAX_STEER = 15   # Max speed differential
+        BASE_SPEED = 30  # Base forward speed
 
         while not self.abort:
-            # Timeout check
-            if time.time() - start_time > MAX_APPROACH_TIME:
+            # Timeout
+            if time.time() - start_time > 15:
                 self.motor.stop()
-                self.log(f"  Approach TIMEOUT after {MAX_APPROACH_TIME}s - aborting")
-                return False, None, 0
+                self.log(f"  Servo timeout")
+                return False, last_depth_cm, last_x_offset
 
-            # STEP 1: STOP and DETECT
-            self.motor.stop()
+            # Get detection (camera runs while motors run)
             color, depth_cm, x_offset = self._fast_detect(target_color)
 
             if depth_cm is None:
-                lost_count += 1
-                # If we were close enough, attempt blind drive
-                if last_depth_cm <= 80:
-                    # Turn to center based on last known position
-                    if abs(last_x_offset) > CENTER_TOLERANCE_PX:
-                        turn_to_center = (last_x_offset / (FRAME_WIDTH / 2)) * 30
-                        self.log(f"  Can lost at {last_depth_cm:.0f}cm, x={last_x_offset:+d}px - centering {turn_to_center:.1f}° before blind drive")
-                        self.motor.turn(turn_to_center)
-                    else:
-                        self.log(f"  Can lost at {last_depth_cm:.0f}cm - attempting blind drive")
-                    return True, last_color, last_depth_cm
+                # Can disappeared - stop and return for blind drive
+                self.motor.stop()
+                if last_depth_cm <= 100:  # We saw it recently
+                    self.log(f"  Can lost at {last_depth_cm:.0f}cm x={last_x_offset:+d}px")
+                    return True, last_depth_cm, last_x_offset
+                else:
+                    self.log(f"  Can not found")
+                    return False, last_depth_cm, last_x_offset
 
-                if lost_count >= max_lost:
-                    self.log(f"  Can lost {max_lost} times - aborting approach")
-                    return False, None, 0
-
-                self.log(f"  Can not detected, searching... ({lost_count}/{max_lost})")
-                # Small survey to try to find it
-                self.motor.turn(15)
-                time.sleep(0.1)
-                color, depth_cm, x_offset = self._fast_detect(target_color)
-                if depth_cm is None:
-                    self.motor.turn(-30)
-                    time.sleep(0.1)
-                    color, depth_cm, x_offset = self._fast_detect(target_color)
-                    if depth_cm is None:
-                        self.motor.turn(15)  # Return to center
-                        continue
-
-            # Found it!
-            lost_count = 0
+            # Update tracking
             last_depth_cm = depth_cm
             last_x_offset = x_offset
-            last_color = color
 
-            self.log(f"  {depth_cm:.0f}cm x={x_offset:+d}px")
+            # Check if close enough for blind drive (36cm lidar distance)
+            if depth_cm <= VISUAL_CUTOFF_CM:
+                self.motor.stop()
+                self.log(f"  At {depth_cm:.0f}cm x={x_offset:+d}px - ready for blind")
+                return True, depth_cm, x_offset
 
-            # Check if close enough for blind drive
-            if depth_cm <= BLIND_SPOT_DEPTH_CM + 10:  # Add margin
-                # Final centering before blind drive
-                if abs(x_offset) > CENTER_TOLERANCE_PX:
-                    turn_to_center = (x_offset / (FRAME_WIDTH / 2)) * 30
-                    turn_to_center = max(-25, min(25, turn_to_center))
-                    self.log(f"  Close enough ({depth_cm:.0f}cm) - final centering {turn_to_center:.1f}°")
-                    self.motor.turn(turn_to_center)
+            # Calculate steering based on x_offset
+            # Positive x_offset = can on right = need to turn right = slow right wheel
+            steer = x_offset * STEER_KP
+            steer = max(-MAX_STEER, min(MAX_STEER, steer))
 
-                    # Verify centering
-                    color, depth_cm, x_offset = self._fast_detect(target_color)
-                    if depth_cm is not None:
-                        last_depth_cm = depth_cm
-                        last_x_offset = x_offset
-                        last_color = color
-                        self.log(f"  After centering: {depth_cm:.0f}cm x={x_offset:+d}px")
+            # Adjust speed based on distance
+            if depth_cm > 80:
+                speed = BASE_SPEED + 10
+            elif depth_cm > 50:
+                speed = BASE_SPEED
+            else:
+                speed = BASE_SPEED - 10
 
-                self.log(f"  CENTERED - ready for blind drive")
-                return True, last_color, last_depth_cm
+            # Apply differential drive
+            left_speed = speed + steer
+            right_speed = speed - steer
+            left_speed = max(10, min(60, left_speed))
+            right_speed = max(10, min(60, right_speed))
 
-            # STEP 2: TURN TO CENTER the can
-            if abs(x_offset) > CENTER_TOLERANCE_PX:
-                # Convert pixel offset to turn angle
-                # ~60° FOV total, so 30° per half-width
-                turn_angle = (x_offset / (FRAME_WIDTH / 2)) * 30
-                turn_angle = max(-30, min(30, turn_angle))  # Limit turn
-
-                self.log(f"  Centering: turn {turn_angle:.1f}°")
-                self.motor.turn(turn_angle)
-                time.sleep(0.05)
-
-                # Re-detect to verify centering
-                color, depth_cm, x_offset = self._fast_detect(target_color)
-                if depth_cm is not None:
-                    last_depth_cm = depth_cm
-                    last_x_offset = x_offset
-                    last_color = color
-
-            # STEP 3: DRIVE STRAIGHT toward the can
-            # Calculate safe drive distance (don't overshoot)
-            horiz_cm = depth_cm * math.cos(math.radians(ANGLE)) if depth_cm else last_depth_cm
-            horiz_in = horiz_cm / 2.54
-            safe_drive = min(DRIVE_CHUNK_INCHES, max(2, horiz_in - 15))  # Leave 15" margin
-
-            self.log(f"  Driving {safe_drive:.1f}\" straight")
-            self.motor.move(safe_drive)
+            # Drive (left is reverse=True, right is reverse=False based on wiring)
+            self.motor._raven.set_motor_speed_factor(self.motor._L, left_speed, reverse=True)
+            self.motor._raven.set_motor_speed_factor(self.motor._R, right_speed, reverse=False)
 
         self.motor.stop()
-        return False, None, 0
+        return False, last_depth_cm, last_x_offset
 
-    def _blind_grab(self, last_depth_cm=None):
+    def _execute_blind_drive(self, last_depth_cm, last_x_offset):
         """
-        Drive forward blind and close claw. No lift - we push cans to zones.
+        Orient toward last known can position and execute blind drive.
 
-        Args:
-            last_depth_cm: Last known depth to can (cm). Used to calculate drive distance.
-                          If None, uses default BLIND_DRIVE_INCHES.
+        Camera geometry:
+        - Camera is 18.5" off ground, angled 58.5° below horizontal
+        - Lidar measures along camera axis
+        - Horizontal distance = lidar_distance * cos(58.5°)
+
+        At 36cm lidar: horizontal ≈ 36 * cos(58.5°) ≈ 18.8cm ≈ 7.4"
         """
-        # Calculate blind drive distance based on where we lost the can
-        if last_depth_cm and last_depth_cm > 0:
-            # Convert depth to horizontal distance
-            horiz_cm = last_depth_cm * math.cos(math.radians(ANGLE))
-            horiz_in = horiz_cm / 2.54
-            # Subtract camera-to-front offset, add small margin
-            drive_dist = horiz_in - 1.3 + 1.0  # 1" margin to ensure we reach it
-            drive_dist = max(3.0, min(12.0, drive_dist))  # Clamp to reasonable range
-        else:
-            drive_dist = BLIND_DRIVE_INCHES
+        # First, orient toward last known position
+        if abs(last_x_offset) > 30:
+            turn_angle = (last_x_offset / (FRAME_WIDTH / 2)) * 30  # ~30° FOV per side
+            turn_angle = max(-30, min(30, turn_angle))
+            self.log(f"  Orient {turn_angle:.1f}° toward last position")
+            self.motor.turn(turn_angle)
 
-        self.log(f"Blind drive {drive_dist:.1f}\" and grab...")
+        # Calculate horizontal distance from lidar reading
+        # horizontal = lidar * cos(angle_from_horizontal)
+        horiz_cm = last_depth_cm * math.cos(math.radians(CAMERA_ANGLE_DEG))
+        horiz_in = horiz_cm / 2.54
 
-        # Reset encoders for accurate blind drive
-        self.motor._init()
-        self.motor._raven.set_motor_encoder(self.motor._L, 0)
-        self.motor._raven.set_motor_encoder(self.motor._R, 0)
+        # Add small margin to ensure we reach the can
+        blind_drive_in = horiz_in + 1.0
+        blind_drive_in = max(3.0, min(15.0, blind_drive_in))  # Clamp to reasonable range
 
-        # Step 1: Blind drive forward
-        self.motor.move(drive_dist)
-        time.sleep(0.1)
+        self.log(f"  Blind drive {blind_drive_in:.1f}\" (from {last_depth_cm:.0f}cm lidar)")
+        self.motor.move(blind_drive_in)
 
-        # Step 2: Close claw
+        # Close claw
         self.claw.close()
         time.sleep(0.3)
 
-        # Quick verification - check claw position
+        # Check if we grabbed something
         claw_pos = self.claw.position
-        if claw_pos is not None and claw_pos > 50:
-            self.log(f"Claw closed at position {claw_pos} - likely grabbed!")
-            return True
-        else:
-            self.log(f"Claw position {claw_pos} - may have missed")
-            return False
+        grabbed = claw_pos is not None and claw_pos > 50
+        self.log(f"  Claw at {claw_pos} - {'GRABBED' if grabbed else 'maybe missed'}")
+
+        return grabbed
 
     # =========================================================================
     # ZONE FINDING AND APPROACH (same visual servo as cans)
@@ -1388,222 +1335,188 @@ class TournamentExploration:
         """
         CONTINUOUS GAME LOOP - Push cans to zones, no stacking.
 
-        Loop until ESC:
-            1. Search for a can
-            2. Visual approach + grab
-            3. Find target zone (matching color or nearest)
-            4. Navigate toward zone
-            5. Visual approach to zone
-            6. Deposit (release + backup)
-            7. Update map (remove collected cans)
-            8. Repeat
+        Controls:
+            [ESC] - Abort game
+            [S]   - Emergency stop (oh shit button) - stops motors, opens claw,
+                    maintains map, waits for [G] to restart from origin
+            [G]   - Resume after emergency stop
         """
         self.log("=" * 50)
-        self.log("GAME PHASE - Continuous can collection (ESC to stop)")
+        self.log("GAME PHASE - [ESC] abort, [S] emergency stop")
         self.log("=" * 50)
 
-        # Reset position/heading (user manually places robot at origin facing forward)
+        # Reset position/heading
         self.pos_x = 0.0
         self.pos_y = 0.0
-        self._init_imu()  # Reset IMU heading reference
-        self.log(f"Position reset to origin (0, 0), heading calibrated")
+        self._init_imu()
+        self.log(f"Position reset to (0, 0), heading calibrated")
         self._update_map()
 
         # Open claw to start
         self.claw.open()
 
         cans_deposited = 0
+        emergency_stopped = False
 
         while not self.abort:
-            # Check for ESC
+            # Check keys
             key = cv2.waitKey(1) & 0xFF
-            if key == 27:
-                self.log("Game phase aborted by user")
+            if key == 27:  # ESC
+                self.log("Aborted by user")
                 break
+            elif key == ord('s') or key == ord('S'):
+                # EMERGENCY STOP
+                self.motor.stop()
+                self.claw.open()
+                self.log("=" * 50)
+                self.log("EMERGENCY STOP - Press [G] to resume from origin")
+                self.log("=" * 50)
+                emergency_stopped = True
+                while emergency_stopped and not self.abort:
+                    key = cv2.waitKey(100) & 0xFF
+                    if key == ord('g') or key == ord('G'):
+                        # Reset to origin
+                        self.pos_x = 0.0
+                        self.pos_y = 0.0
+                        self._init_imu()
+                        self.log("Resuming from origin...")
+                        emergency_stopped = False
+                    elif key == 27:
+                        self.abort = True
+                continue
 
             self.log("\n" + "=" * 50)
             self.log(f"=== CAN #{cans_deposited + 1} ===")
             self.log("=" * 50)
 
-            # Update map with what we currently see
-            self._update_visible_area()
-
             # =====================================================
-            # STEP 1: FIND A CAN (and LOCK onto its color)
+            # STEP 1: DRIVE TOWARD NEAREST CAN (scanning constantly)
             # =====================================================
-            self.log("--- STEP 1: Finding a can ---")
+            self.log("--- STEP 1: Navigate to can ---")
 
-            target_color = None  # The color we're locked onto
+            target_color = None
+            can_found = False
 
-            # First check if we see a can right now
-            color, depth_cm, x_offset = self._fast_detect()
+            while not can_found and not self.abort:
+                # Check for S key during navigation
+                key = cv2.waitKey(1) & 0xFF
+                if key == ord('s') or key == ord('S'):
+                    self.motor.stop()
+                    self.claw.open()
+                    self.log("EMERGENCY STOP")
+                    break
 
-            if depth_cm is not None:
-                # Lock onto this can's color
-                target_color = color
-                self.log(f"  LOCKED onto {target_color.upper()} can at {depth_cm:.0f}cm")
-            else:
-                # No can in view - check known cans or search
+                # Check if we see a can right now
+                color, depth_cm, x_offset = self._fast_detect()
+                if depth_cm is not None:
+                    target_color = color
+                    self.log(f"  CAN VISIBLE: {target_color.upper()} at {depth_cm:.0f}cm")
+                    can_found = True
+                    break
+
+                # Get nearest can from map
                 target_color, target_can = self._find_nearest_can()
 
-                if target_can is not None:
-                    # Navigate toward known can (already locked onto target_color from map)
-                    turn_angle = self._angle_to_target(target_can['world_x'], target_can['world_y'])
-                    self.log(f"  LOCKED onto {target_color.upper()} (from map), turning {turn_angle:.0f}°")
-                    if abs(turn_angle) > 5:
-                        self.motor.turn(turn_angle)
-                        time.sleep(0.15)
-
-                    # Drive partway
-                    target_dist = math.sqrt((target_can['world_x'] - self.pos_x)**2 +
-                                          (target_can['world_y'] - self.pos_y)**2)
-                    drive_dist = max(0, target_dist - 24)
-                    if drive_dist > 6:
-                        self.log(f"  Driving {drive_dist:.0f}\" toward {target_color} can")
-                        self.motor.move(drive_dist)
-                        self._update_pos(drive_dist)
-                        self._update_map()
-
-                    # Check if we see the TARGET COLOR can now
-                    color, depth_cm, x_offset = self._fast_detect(target_color)
-
-                if depth_cm is None:
-                    # Still no can - run search pattern (returns any can)
-                    self.log("  Running search pattern...")
+                if target_can is None:
+                    # No cans in map - search pattern
+                    self.log("  No cans in map - searching...")
                     color, depth_cm, x_offset = self._search_for_can()
-                    if depth_cm is None:
-                        self.log("  No cans found - game complete!")
-                        break
-                    # Lock onto whatever color we found
-                    target_color = color
-                    self.log(f"  LOCKED onto {target_color.upper()} (from search)")
+                    if depth_cm is not None:
+                        target_color = color
+                        can_found = True
+                    continue
 
-            self.log(f"  Target: {target_color.upper()} can at {depth_cm:.0f}cm")
+                # Drive toward map can position while scanning
+                can_x, can_y = target_can['world_x'], target_can['world_y']
+                dx = can_x - self.pos_x
+                dy = can_y - self.pos_y
+                dist = math.sqrt(dx*dx + dy*dy)
 
-            # =====================================================
-            # STEP 2: APPROACH AND GRAB CAN (locked onto target_color)
-            # =====================================================
-            self.log(f"--- STEP 2: Approaching {target_color.upper()} can ---")
-            success, grabbed_color, final_depth = self._visual_approach(target_color)
-            if not success:
-                self.log("  Visual approach failed, trying again...")
+                self.log(f"  Navigating to {target_color.upper()} at ({can_x:.0f}\", {can_y:.0f}\") - {dist:.0f}\" away")
+
+                # Turn toward can
+                turn_angle = self._angle_to_target(can_x, can_y)
+                if abs(turn_angle) > 5:
+                    self.motor.turn(turn_angle)
+
+                # Drive toward it, scanning constantly
+                found_while_driving, found_color, found_depth, found_x = self._drive_scanning(
+                    min(dist - 6, 24), target_color)  # Drive up to 24" at a time
+
+                if found_while_driving:
+                    target_color = found_color
+                    depth_cm = found_depth
+                    can_found = True
+                    self.log(f"  CAN VISIBLE: {target_color.upper()} at {depth_cm:.0f}cm")
+                    break
+
+                # Check if we've arrived at map position
+                dx = can_x - self.pos_x
+                dy = can_y - self.pos_y
+                dist = math.sqrt(dx*dx + dy*dy)
+                if dist < 18:
+                    self.log(f"  Arrived but no can - removing from map")
+                    self._remove_can_from_map(target_color)
+
+            if not can_found:
                 continue
 
-            # grabbed_color should match target_color (since we locked onto it)
-            if grabbed_color != target_color:
-                self.log(f"  Warning: grabbed {grabbed_color} but targeted {target_color}")
+            # =====================================================
+            # STEP 2: VISUAL SERVO TO CAN (until 36cm or lost)
+            # =====================================================
+            self.log(f"--- STEP 2: Visual servo to {target_color.upper()} ---")
+            success, last_depth, last_x = self._visual_servo(target_color)
 
-            self.log("--- STEP 2b: Grabbing can ---")
-            grab_success = self._blind_grab(final_depth)
-            if not grab_success:
-                self.log("  Grab may have failed, continuing anyway...")
-
-            self.log(f"  GRABBED: {grabbed_color.upper()} can")
-
-            # Remove this can from our map BY COLOR (not position)
-            self._remove_can_from_map(grabbed_color)
+            if not success:
+                self.log("  Visual servo failed - retrying")
+                continue
 
             # =====================================================
-            # STEP 3: NAVIGATE TO TARGET ZONE (using map knowledge)
+            # STEP 3: BLIND DRIVE AND GRAB
             # =====================================================
-            # Strategy:
-            # 1. Use map data to calculate angle and distance to zone
-            # 2. Turn to face the zone
-            # 3. Drive MOST of the way there (leave margin for visual approach)
-            # 4. Visual search only for final approach
+            self.log(f"--- STEP 3: Blind drive and grab ---")
+            grabbed = self._execute_blind_drive(last_depth, last_x)
+
+            if grabbed:
+                self.log(f"  GRABBED {target_color.upper()} can!")
+                self._remove_can_from_map(target_color)
+            else:
+                self.log("  Grab may have failed - continuing anyway")
+
+            grabbed_color = target_color
+
             # =====================================================
-            self.log("--- STEP 3: Navigating to zone ---")
+            # STEP 4: NAVIGATE TO ZONE
+            # =====================================================
+            self.log(f"--- STEP 4: Navigate to {grabbed_color.upper()} zone ---")
 
-            matching_zone_exists = grabbed_color in self.zones_found
-            zone_found = False
+            if grabbed_color not in self.zones_found:
+                self.log(f"  No {grabbed_color} zone in map - searching...")
+                self.motor.turn(180)
+                zone_found = self._search_for_zone(grabbed_color, strict=False)
+            else:
+                zone = self.zones_found[grabbed_color]
+                zone_x, zone_y = zone['world_x'], zone['world_y']
+                self.log(f"  Zone at ({zone_x:.0f}\", {zone_y:.0f}\")")
 
-            if matching_zone_exists:
-                zone_data = self.zones_found[grabbed_color]
-                zone_x, zone_y = zone_data['world_x'], zone_data['world_y']
+                # Turn and drive toward zone
+                turn_angle = self._angle_to_target(zone_x, zone_y)
+                if abs(turn_angle) > 5:
+                    self.motor.turn(turn_angle)
 
-                # Calculate angle and distance to zone from current position
                 dx = zone_x - self.pos_x
                 dy = zone_y - self.pos_y
-                zone_dist = math.sqrt(dx*dx + dy*dy)
-                zone_angle = self._angle_to_target(zone_x, zone_y)
-
-                self.log(f"  {grabbed_color.upper()} zone at ({zone_x:.0f}\", {zone_y:.0f}\")")
-                self.log(f"  Current pos: ({self.pos_x:.0f}\", {self.pos_y:.0f}\"), heading: {self._get_heading():.0f}°")
-                self.log(f"  Zone is {zone_dist:.0f}\" away, turn {zone_angle:.0f}°")
-
-                # Turn to face the zone
-                if abs(zone_angle) > 5:
-                    self.log(f"  Turning {zone_angle:.0f}° to face zone...")
-                    self.motor.turn(zone_angle)
-
-                # Drive toward the zone, leaving 30" margin for visual approach
-                drive_dist = max(0, zone_dist - 30)
+                dist = math.sqrt(dx*dx + dy*dy)
+                drive_dist = max(0, dist - 24)
                 if drive_dist > 6:
-                    self.log(f"  Driving {drive_dist:.0f}\" toward zone...")
+                    self.log(f"  Driving {drive_dist:.0f}\" toward zone")
                     self.motor.move(drive_dist)
                     self._update_pos(drive_dist)
-                    self._update_map()
 
-                # Now do visual search - should be close enough to see it
-                self.log(f"  Searching for {grabbed_color.upper()} zone visually...")
                 zone_found = self._search_for_zone(grabbed_color, strict=True)
 
-                # If still not found, try moving forward a bit more
-                if not zone_found:
-                    self.log("  Zone not visible yet - moving closer...")
-                    for search_step in range(3):  # Max 3 x 12" = 36" more
-                        is_safe, blue_dist = self._check_blue_safe()
-                        if not is_safe:
-                            self.log(f"  Blue line at {blue_dist*100:.0f}cm - stopping")
-                            break
-
-                        self.log(f"  Moving forward 12\" (step {search_step + 1}/3)...")
-                        self.motor.move(12)
-                        self._update_pos(12)
-
-                        zone_found = self._search_for_zone(grabbed_color, strict=True)
-                        if zone_found:
-                            break
-            else:
-                # No matching zone in map - turn around and search
-                self.log(f"  No {grabbed_color} zone in map - turning 180° to search...")
-                self.motor.turn(180)
-
-                # Try to find any zone
-                zone_found = self._search_for_zone(grabbed_color, strict=False)
-
-                if not zone_found:
-                    self.log("  No zone visible - searching forward...")
-                    for search_step in range(3):
-                        is_safe, blue_dist = self._check_blue_safe()
-                        if not is_safe:
-                            self.log(f"  Blue line at {blue_dist*100:.0f}cm - stopping")
-                            break
-
-                        self.log(f"  Moving forward 12\" (step {search_step + 1}/3)...")
-                        self.motor.move(12)
-                        self._update_pos(12)
-
-                        zone_found = self._search_for_zone(grabbed_color, strict=False)
-                        if zone_found:
-                            break
-
             if not zone_found:
-                # No zone found after searching - just release here
-                self.log("  No zone found after search - releasing can here")
-                self.claw.open()
-                self.motor.move(-6)  # Back up
-                self._update_pos(-6)
-                cans_deposited += 1
-                continue
-
-            # =====================================================
-            # STEP 4: APPROACH ZONE (prefer matching color)
-            # =====================================================
-            self.log(f"--- STEP 4: Approaching zone (prefer {grabbed_color}) ---")
-            zone_success, zone_color = self._visual_approach_zone(grabbed_color)
-            if not zone_success:
-                self.log("  Zone approach failed - releasing here")
+                self.log("  Zone not found - depositing here")
                 self.claw.open()
                 self.motor.move(-6)
                 self._update_pos(-6)
@@ -1611,25 +1524,70 @@ class TournamentExploration:
                 continue
 
             # =====================================================
-            # STEP 5: DEPOSIT
+            # STEP 5: APPROACH ZONE AND DEPOSIT
             # =====================================================
-            self.log("--- STEP 5: Depositing ---")
+            self.log(f"--- STEP 5: Approach zone and deposit ---")
+            zone_success, zone_color = self._visual_approach_zone(grabbed_color)
+
             self._deposit_at_zone()
-
             cans_deposited += 1
-            self.log(f"\n*** CAN #{cans_deposited} DEPOSITED in {zone_color} zone! ***\n")
+            self.log(f"*** CAN #{cans_deposited} DEPOSITED ***")
 
-            # Update map
-            self._update_visible_area()
             self._update_map()
 
-        # End of game
         self.motor.stop()
-        self.log("=" * 50)
         self.log(f"GAME COMPLETE: {cans_deposited} cans deposited")
-        self.log("=" * 50)
-
         return cans_deposited
+
+    def _drive_scanning(self, distance_inches, target_color=None):
+        """
+        Drive forward while continuously scanning for cans.
+
+        Args:
+            distance_inches: How far to drive
+            target_color: If specified, only look for this color
+
+        Returns (found, color, depth_cm, x_offset) - found=True if can detected
+        """
+        if distance_inches <= 0:
+            return False, None, None, None
+
+        # Calculate encoder target
+        wheel_circ = math.pi * WHEEL_DIAMETER_INCHES
+        target_counts = int((distance_inches / wheel_circ) * ENCODER_COUNTS_PER_REV)
+
+        # Reset encoders
+        self.motor._raven.set_motor_encoder(self.motor._L, 0)
+        self.motor._raven.set_motor_encoder(self.motor._R, 0)
+
+        DRIVE_SPEED = 30
+
+        while not self.abort:
+            # Check progress
+            left_counts = abs(self.motor._raven.get_motor_encoder(self.motor._L))
+            right_counts = abs(self.motor._raven.get_motor_encoder(self.motor._R))
+            avg_counts = (left_counts + right_counts) / 2
+
+            if avg_counts >= target_counts:
+                self.motor.stop()
+                dist_driven = (avg_counts / ENCODER_COUNTS_PER_REV) * wheel_circ
+                self._update_pos(dist_driven)
+                return False, None, None, None
+
+            # Scan for cans while driving
+            color, depth_cm, x_offset = self._fast_detect(target_color)
+            if depth_cm is not None:
+                self.motor.stop()
+                dist_driven = (avg_counts / ENCODER_COUNTS_PER_REV) * wheel_circ
+                self._update_pos(dist_driven)
+                return True, color, depth_cm, x_offset
+
+            # Keep driving straight
+            self.motor._raven.set_motor_speed_factor(self.motor._L, DRIVE_SPEED, reverse=True)
+            self.motor._raven.set_motor_speed_factor(self.motor._R, DRIVE_SPEED, reverse=False)
+
+        self.motor.stop()
+        return False, None, None, None
 
     def _remove_can_from_map(self, grabbed_color):
         """
