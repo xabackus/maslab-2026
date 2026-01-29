@@ -350,15 +350,22 @@ class Motor:
             if avg >= target:
                 break
 
-            # Distance-based speed - ramp up quickly, slow down near target
+            # Distance-based speed - ramp up quickly, GRADUAL slowdown to avoid tipping
             remaining_inches = (target - avg) / COUNTS_PER_INCH
-            if remaining_inches > 6:
-                # Ramp up: increase speed based on how far we've gone
-                ramp = min(1.0, avg / (COUNTS_PER_INCH * 3))  # Full speed after 3 inches
+            traveled_inches = avg / COUNTS_PER_INCH
+
+            if traveled_inches < 3:
+                # Ramp up over first 3 inches
+                ramp = traveled_inches / 3.0
                 base_speed = MOVE_MIN_SPEED + (MOVE_MAX_SPEED - MOVE_MIN_SPEED) * ramp
+            elif remaining_inches > 12:
+                # Cruise at max speed
+                base_speed = MOVE_MAX_SPEED
             else:
-                # Slow down near target
-                base_speed = max(MOVE_MIN_SPEED, remaining_inches * 4)
+                # Gradual slowdown over last 12 inches (not 6) to avoid tipping
+                # Linear from MOVE_MAX_SPEED at 12" to MOVE_MIN_SPEED at 0"
+                slow_ratio = remaining_inches / 12.0
+                base_speed = MOVE_MIN_SPEED + (MOVE_MAX_SPEED - MOVE_MIN_SPEED) * slow_ratio
 
             # ENCODER BALANCING: keep both wheels turning the same amount
             # This is the key fix - aggressive correction based on encoder difference
