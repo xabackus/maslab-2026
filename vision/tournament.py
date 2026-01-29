@@ -30,9 +30,10 @@ import math
 import numpy as np
 from config import (FRAME_WIDTH, FRAME_HEIGHT, ANGLE,
                     BLIND_SPOT_DEPTH_CM, STEERING_KP, MAX_STEERING,
-                    CENTER_TOLERANCE_PX, DRIVE_SPEED)
+                    CENTER_TOLERANCE_PX, DRIVE_SPEED, BLUE_SAFETY_DISTANCE_M)
 from depth import RealSenseCamera
 from yolo import YOLODetector
+from hsv import BlueBoundaryDetector
 from motor import Motor
 
 # =============================================================================
@@ -51,6 +52,14 @@ EXIT_BOX_DIST = 12        # Drive 1 foot to exit starting box
 BLIND_DRIVE_INCHES = 7.48 # Proven value from final_test.py testing
 BLIND_CENTER_TOLERANCE = 40  # Must be within 40px of center before blind drive
 
+# =============================================================================
+# SEARCH PATTERN CONSTANTS
+# =============================================================================
+SEARCH_FORWARD_INCHES = 12    # Drive forward this much between surveys
+SEARCH_SURVEY_ANGLE = 30      # Survey left/right by this angle
+SEARCH_MAX_ATTEMPTS = 8       # Maximum search attempts before giving up
+SEARCH_DRIVE_SPEED = 25       # Speed while searching
+
 from claw import Claw
 
 
@@ -59,6 +68,7 @@ class TournamentExploration:
         print("[INIT] Starting...")
         self.cam = RealSenseCamera()
         self.yolo = YOLODetector()
+        self.hsv = BlueBoundaryDetector()
         self.motor = Motor()
         self.claw = Claw()
         self.abort = False
@@ -692,6 +702,104 @@ class TournamentExploration:
         else:
             self.log(f"Claw position {claw_pos} - may have missed")
 
+    def _check_blue_safe(self):
+        """Check if blue boundary is at safe distance. Returns (is_safe, nearest_depth_m)."""
+        img, _ = self.cam.get_frames()
+        if img is None:
+            return True, None
+        blues = self.hsv.detect(img, self.cam.get_depth)
+        if not blues:
+            return True, None
+        nearest = min(blues, key=lambda b: b.depth_m if b.depth_m > 0 else 999)
+        if nearest.depth_m > 0:
+            is_safe = nearest.depth_m > BLUE_SAFETY_DISTANCE_M
+            return is_safe, nearest.depth_m
+        return True, None
+
+    def _search_for_can(self):
+        """
+        Search pattern: drive forward, survey left/right, repeat.
+        Stops if blue line detected or can found.
+        Runs INDEFINITELY until can found or user aborts (ESC/Q).
+        Returns (color, depth_cm, x_offset) if can found, or (None, None, None) on abort.
+        """
+        self.log("=" * 50)
+        self.log("SEARCH PATTERN - Looking for cans (ESC to abort)")
+        self.log("=" * 50)
+
+        attempt = 0
+        while True:
+            attempt += 1
+            if self.abort:
+                return None, None, None
+
+            # Check for ESC key during search
+            key = cv2.waitKey(1) & 0xFF
+            if key == 27:  # ESC
+                self.log("Search aborted by user")
+                self.abort = True
+                return None, None, None
+
+            self.log(f"--- Search attempt {attempt} ---")
+
+            # First check current view
+            color, depth_cm, x_offset = self._fast_detect()
+            if depth_cm is not None:
+                self.log(f"  Found {color} can at {depth_cm:.0f}cm!")
+                return color, depth_cm, x_offset
+
+            # Check blue safety before moving
+            is_safe, blue_dist = self._check_blue_safe()
+            if not is_safe:
+                self.log(f"  Blue line at {blue_dist*100:.0f}cm - turning away")
+                self.motor.turn(90)  # Turn away from blue
+                time.sleep(0.1)
+                continue
+
+            # Survey left
+            self.log(f"  Surveying left ({SEARCH_SURVEY_ANGLE}°)...")
+            self.motor.turn(-SEARCH_SURVEY_ANGLE)
+            time.sleep(0.1)
+            color, depth_cm, x_offset = self._fast_detect()
+            if depth_cm is not None:
+                self.log(f"  Found {color} can at {depth_cm:.0f}cm!")
+                return color, depth_cm, x_offset
+
+            # Survey right (2x angle to go from left to right)
+            self.log(f"  Surveying right ({SEARCH_SURVEY_ANGLE}°)...")
+            self.motor.turn(SEARCH_SURVEY_ANGLE * 2)
+            time.sleep(0.1)
+            color, depth_cm, x_offset = self._fast_detect()
+            if depth_cm is not None:
+                self.log(f"  Found {color} can at {depth_cm:.0f}cm!")
+                return color, depth_cm, x_offset
+
+            # Return to forward
+            self.motor.turn(-SEARCH_SURVEY_ANGLE)
+            time.sleep(0.1)
+
+            # Check blue again before driving forward
+            is_safe, blue_dist = self._check_blue_safe()
+            if not is_safe:
+                self.log(f"  Blue line ahead at {blue_dist*100:.0f}cm - turning")
+                self.motor.turn(60)
+                time.sleep(0.1)
+                continue
+
+            # Drive forward a bit
+            self.log(f"  Driving forward {SEARCH_FORWARD_INCHES}\"...")
+            self.motor.move(SEARCH_FORWARD_INCHES)
+            self._update_pos(SEARCH_FORWARD_INCHES)
+
+            # Check for can after driving
+            color, depth_cm, x_offset = self._fast_detect()
+            if depth_cm is not None:
+                self.log(f"  Found {color} can at {depth_cm:.0f}cm!")
+                return color, depth_cm, x_offset
+
+        # This line is unreachable now (loop runs forever until break/return)
+        return None, None, None
+
     def game_phase(self):
         """
         Game phase: grab the nearest can.
@@ -750,18 +858,25 @@ class TournamentExploration:
         color, can = self._get_can_in_view()
 
         if can is None:
-            # Can not visible - try small survey
-            self.log("  Can not in view, surveying...")
+            # Can not visible - try small survey first
+            self.log("  Can not in view, quick survey...")
             for angle in [-20, 40, -40]:
                 self.motor.turn(angle)
-                time.sleep(0.2)
+                time.sleep(0.15)
                 color, can = self._get_can_in_view()
                 if can:
                     self.log(f"  Found {color} can!")
                     break
+
             if can is None:
-                self.log("  Could not find can - aborting")
-                return None
+                # Quick survey failed - run full search pattern
+                self.log("  Quick survey failed - starting search pattern...")
+                search_color, search_depth, search_x = self._search_for_can()
+                if search_depth is None:
+                    self.log("  Search pattern failed - no can found")
+                    return None
+                self.log(f"  Search found {search_color} can at {search_depth:.0f}cm")
+                # Can is now in view, proceed to visual approach
 
         # Step 5: Visual approach until blind spot
         success, grabbed_color, depth = self._visual_approach()
