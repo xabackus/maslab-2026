@@ -63,7 +63,13 @@ class TournamentExploration:
         self.pos_y = 0.0
         self._start_heading = 0.0
 
-        # Map visualization (200x200 image, 1 pixel = 1 inch, center = 100,100)
+        # Map visualization - 5ft each side, 10ft forward
+        # 60" left + 60" right = 120" wide, 120" forward
+        self.map_scale = 3  # pixels per inch
+        self.map_width = 360   # 120 inches (60 left + 60 right)
+        self.map_height = 380  # 120 inches forward + small buffer behind
+        self.map_origin_x = 180  # center horizontally
+        self.map_origin_y = 365  # near bottom (120" forward = 360px)
         self.map_img = None
         self._init_map()
 
@@ -71,48 +77,58 @@ class TournamentExploration:
 
     def _init_map(self):
         """Initialize blank map."""
-        self.map_img = np.ones((200, 200, 3), dtype=np.uint8) * 50  # Dark gray background
-        # Draw grid lines every 24" (2 feet)
-        for i in range(0, 200, 24):
-            cv2.line(self.map_img, (i, 0), (i, 200), (70, 70, 70), 1)
-            cv2.line(self.map_img, (0, i), (200, i), (70, 70, 70), 1)
-        # Mark origin
-        cv2.circle(self.map_img, (100, 100), 3, (255, 255, 255), -1)
+        w, h = self.map_width, self.map_height
+        self.map_img = np.ones((h, w, 3), dtype=np.uint8) * 50  # Dark gray background
+        # Draw grid lines every 24" (2 feet) scaled
+        grid_spacing = 24 * self.map_scale
+        for i in range(0, w, grid_spacing):
+            cv2.line(self.map_img, (i, 0), (i, h), (70, 70, 70), 1)
+        for i in range(0, h, grid_spacing):
+            cv2.line(self.map_img, (0, i), (w, i), (70, 70, 70), 1)
+        # Mark origin (starting position)
+        ox, oy = self.map_origin_x, self.map_origin_y
+        cv2.circle(self.map_img, (ox, oy), 5, (255, 255, 255), -1)
+        cv2.putText(self.map_img, "START", (ox - 20, oy + 20),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.4, (255, 255, 255), 1)
 
     def _update_map(self):
         """Update map with current data."""
         self._init_map()  # Reset
 
+        sc = self.map_scale
+        ox, oy = self.map_origin_x, self.map_origin_y
+        w, h = self.map_width, self.map_height
+
         # Colors for objects
         COLORS = {'red': (0, 0, 255), 'green': (0, 255, 0), 'yellow': (0, 255, 255)}
 
-        # Draw robot position (blue triangle)
-        rx = int(100 + self.pos_x)
-        ry = int(100 - self.pos_y)  # Y is inverted (up = positive)
-        cv2.circle(self.map_img, (rx, ry), 5, (255, 100, 0), -1)
+        # Draw robot position (blue circle)
+        rx = int(ox + self.pos_x * sc)
+        ry = int(oy - self.pos_y * sc)  # Y is inverted (up = positive)
+        cv2.circle(self.map_img, (rx, ry), 8, (255, 100, 0), -1)
 
         # Draw robot heading line
         h_rad = math.radians(self._get_heading())
-        hx = int(rx + 15 * math.sin(h_rad))
-        hy = int(ry - 15 * math.cos(h_rad))
+        hx = int(rx + 25 * math.sin(h_rad))
+        hy = int(ry - 25 * math.cos(h_rad))
         cv2.line(self.map_img, (rx, ry), (hx, hy), (255, 100, 0), 2)
 
         # Draw cans
         for color, cans in self.cans_found.items():
             col = COLORS.get(color, (200, 200, 200))
             for c in cans:
-                cx = int(100 + c['world_x'])
-                cy = int(100 - c['world_y'])
-                if 0 <= cx < 200 and 0 <= cy < 200:
-                    cv2.circle(self.map_img, (cx, cy), 4, col, -1)
+                cx = int(ox + c['world_x'] * sc)
+                cy = int(oy - c['world_y'] * sc)
+                if 0 <= cx < w and 0 <= cy < h:
+                    cv2.circle(self.map_img, (cx, cy), 8, col, -1)
 
         # Draw zones (squares)
         for color, z in self.zones_found.items():
             col = COLORS.get(color, (200, 200, 200))
-            zx = int(100 + z['world_x'])
-            zy = int(100 - z['world_y'])
-            if 0 <= zx < 200 and 0 <= zy < 200:
-                cv2.rectangle(self.map_img, (zx-6, zy-6), (zx+6, zy+6), col, 2)
+            zx = int(ox + z['world_x'] * sc)
+            zy = int(oy - z['world_y'] * sc)
+            if 0 <= zx < w and 0 <= zy < h:
+                cv2.rectangle(self.map_img, (zx-12, zy-12), (zx+12, zy+12), col, 2)
 
         # Show map
         cv2.imshow('Map', self.map_img)
