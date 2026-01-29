@@ -368,6 +368,8 @@ class TournamentExploration:
             if self.abort: return
 
             dist_in = step * STEP_DIST
+            is_last_stop = (step == NUM_STEPS)
+            scan_angle = 60 if is_last_stop else 90  # 60° at last stop for max visibility
             self.log(f"--- STEP {step}: Drive to {dist_in}\" ---")
 
             # Drive forward
@@ -380,22 +382,22 @@ class TournamentExploration:
             if self.abort: return
 
             # Scan left
-            self.log(f"  Scanning left...")
-            self.motor.turn(-90)
+            self.log(f"  Scanning left ({scan_angle}°)...")
+            self.motor.turn(-scan_angle)
             time.sleep(TURN_SETTLE)
             self._snapshot(f"left ({dist_in}\")")
             if self.abort: return
 
-            # Scan right (turn 180° from left = now facing right)
-            self.log(f"  Scanning right...")
-            self.motor.turn(180)
+            # Scan right (turn 2x angle from left = now facing right)
+            self.log(f"  Scanning right ({scan_angle}°)...")
+            self.motor.turn(scan_angle * 2)
             time.sleep(TURN_SETTLE)
             self._snapshot(f"right ({dist_in}\")")
             if self.abort: return
 
-            # Return to forward (turn -90° from right = back to forward)
+            # Return to forward
             self.log(f"  Returning to forward...")
-            self.motor.turn(-90)
+            self.motor.turn(-scan_angle)
             time.sleep(TURN_SETTLE)
 
         # =====================================================================
