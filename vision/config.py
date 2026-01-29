@@ -115,10 +115,32 @@ CLAW_CLOSE_POSITION = _log.get('CLAW_CLOSE_POSITION', 80)
 CLAW_REACH_INCHES = _log.get('CLAW_REACH_INCHES', 8)
 
 # =============================================================================
-# LIFT STEPPER CONFIGURATION (CH5 powers Adafruit HAT, stepper2 = M3/M4)
+# LIFT STEPPER CONFIGURATION (CH5 powers Adafruit HAT, stepper1 = M1/M2)
 # =============================================================================
-LIFT_STEPS = _log.get('LIFT_STEPS', 500)           # Number of stepper steps for full lift
-LIFT_STEP_DELAY = _log.get('LIFT_STEP_DELAY', 0.02) # Delay between steps (smaller = faster)
+# Lead screw calibration (T8 lead screw)
+LEAD_SCREW_CM_PER_REV = _log.get('LEAD_SCREW_CM_PER_REV', 0.8)  # T8 = 8mm = 0.8cm per turn
+STEPPER_STEPS_PER_REV = _log.get('STEPPER_STEPS_PER_REV', 200)  # Standard stepper = 200 steps/rev
+
+# Height settings (in cm)
+LIFT_START_HEIGHT_CM = _log.get('LIFT_START_HEIGHT_CM', 5.3)    # Claw height when down
+LIFT_CAN_HEIGHT_CM = _log.get('LIFT_CAN_HEIGHT_CM', 12.3)       # Claw height needed to clear can
+LIFT_MARGIN_CM = _log.get('LIFT_MARGIN_CM', 1.0)                # Extra margin for safety
+
+# Calculate lift distance and steps
+LIFT_DISTANCE_CM = (LIFT_CAN_HEIGHT_CM - LIFT_START_HEIGHT_CM) + LIFT_MARGIN_CM  # 7.0 + 1.0 = 8.0cm
+
+def cm_to_steps(dist_cm):
+    """Convert cm to stepper steps based on lead screw calibration."""
+    if dist_cm <= 0:
+        return 0
+    revolutions = dist_cm / LEAD_SCREW_CM_PER_REV
+    return int(revolutions * STEPPER_STEPS_PER_REV)
+
+# Calculate steps from physical parameters (or override from log.txt)
+LIFT_STEPS_CALCULATED = cm_to_steps(LIFT_DISTANCE_CM)  # 8.0cm / 0.8 * 200 = 2000 steps
+LIFT_STEPS = _log.get('LIFT_STEPS', LIFT_STEPS_CALCULATED)  # Allow override from log.txt
+
+LIFT_STEP_DELAY = _log.get('LIFT_STEP_DELAY', 0.003)  # Fast! 0.003s = 6s for 2000 steps
 CAN_HEIGHT_INCHES = _log.get('CAN_HEIGHT_INCHES', 4.5)
 
 # =============================================================================
