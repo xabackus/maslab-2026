@@ -63,13 +63,16 @@ class Motor:
         self._raven.set_motor_mode(self._lift_power, Raven.MotorMode.DIRECT)
         self._raven.set_motor_torque_factor(self._lift_power, 100)
         self._raven.set_motor_speed_factor(self._lift_power, 100, reverse=False)
-        # No delay - working code doesn't have one
+
+        # CRITICAL: Give HAT time to wake up after receiving power
+        print("[LIFT] Waiting 1s for HAT to wake up...")
+        time.sleep(1.0)
 
         # Initialize Adafruit MotorKit
         print("[LIFT] Initializing Adafruit MotorKit...")
         try:
             self._stepper_kit = MotorKit(i2c=board.I2C())
-            print("[LIFT] Stepper ready (using stepper2 = M3/M4)")
+            print("[LIFT] Stepper ready (using stepper1 = M1/M2)")
         except Exception as e:
             print(f"[LIFT] Error initializing MotorKit: {e}")
             self._raven.set_motor_speed_factor(self._lift_power, 0)
@@ -86,7 +89,7 @@ class Motor:
             print(f"[LIFT] Lifting up ({LIFT_STEPS} steps, delay {LIFT_STEP_DELAY}s)...")
 
             for i in range(LIFT_STEPS):
-                self._stepper_kit.stepper2.onestep()  # Default: FORWARD, SINGLE style
+                self._stepper_kit.stepper1.onestep(direction=stepper.FORWARD, style=stepper.SINGLE)
                 time.sleep(LIFT_STEP_DELAY)
 
             self._lift_up = True
@@ -108,7 +111,7 @@ class Motor:
             print(f"[LIFT] Lowering ({LIFT_STEPS} steps, delay {LIFT_STEP_DELAY}s)...")
 
             for i in range(LIFT_STEPS):
-                self._stepper_kit.stepper2.onestep(direction=stepper.BACKWARD, style=stepper.DOUBLE)
+                self._stepper_kit.stepper1.onestep(direction=stepper.BACKWARD, style=stepper.DOUBLE)
                 time.sleep(LIFT_STEP_DELAY)
 
             self._lift_up = False
@@ -121,6 +124,16 @@ class Motor:
 
     def lift_stop(self):
         """Release stepper and cut power to HAT (matches working code cleanup)."""
+        # Release steppers first (stop energizing coils)
+        if self._stepper_kit is not None:
+            try:
+                self._stepper_kit.stepper1.release()
+                self._stepper_kit.stepper2.release()
+                print("[LIFT] Steppers released")
+            except Exception as e:
+                print(f"[LIFT] Error releasing steppers: {e}")
+
+        # Cut power to HAT
         if self._raven:
             self._raven.set_motor_speed_factor(self._lift_power, 0)
             self._raven.set_motor_mode(self._lift_power, Raven.MotorMode.DISABLE)
