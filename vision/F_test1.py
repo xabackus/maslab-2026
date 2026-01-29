@@ -961,16 +961,46 @@ class FinalAutonomous:
         return True
 
     def _approach_zone(self, zone, color):
-        """Visual servo approach to zone center."""
-        STEERING_KP = 0.10
-        MAX_STEERING = 8
-        DRIVE_SPEED = 20
-        MIN_DRIVE_SPEED = 12
-        TARGET_DISTANCE = 3.0  # Stop 3 inches inside zone
+        """
+        Visual servo approach to zone center.
+
+        SPECIAL HANDLING FOR YELLOW ZONE:
+        - Yellow zone is only 9cm diagonal (very small!)
+        - Use slower speed, tighter alignment, stop at edge
+        """
+        # Check if this is the tiny yellow zone
+        is_yellow = (color == 'yellow')
+
+        if is_yellow:
+            # YELLOW ZONE: 9cm diagonal - need precision!
+            STEERING_KP = 0.15          # More aggressive steering for precision
+            MAX_STEERING = 6            # But smaller max to avoid overshoot
+            DRIVE_SPEED = 12            # Slow approach
+            MIN_DRIVE_SPEED = 8         # Very slow when close
+            TARGET_DISTANCE = 1.0       # Stop at edge (1 inch), not inside!
+            CENTER_TOLERANCE = 25       # Tighter centering (pixels)
+            self.log("YELLOW ZONE: Using precision approach (9cm target!)", level="ZONE")
+        else:
+            # Normal zones (green/red) - standard approach
+            STEERING_KP = 0.10
+            MAX_STEERING = 8
+            DRIVE_SPEED = 20
+            MIN_DRIVE_SPEED = 12
+            TARGET_DISTANCE = 3.0       # Stop 3 inches inside zone
+            CENTER_TOLERANCE = 40       # Standard centering
 
         self.motor._init()
 
+        # For yellow zone: do initial alignment before approaching
+        if is_yellow:
+            self.log("YELLOW: Pre-aligning to zone center...", level="ZONE")
+            aligned = self._align_to_zone(color, tolerance=CENTER_TOLERANCE)
+            if not aligned:
+                self.log("YELLOW: Alignment failed, proceeding anyway", level="WARN")
+
+        loop_count = 0
         while True:
+            loop_count += 1
             if self.abort:
                 self.motor.stop()
                 return False
@@ -1006,14 +1036,27 @@ class FinalAutonomous:
             horiz_in = horiz_cm / 2.54
             robot_front_in = horiz_in - CAMERA_TO_FRONT_OFFSET_INCHES
 
+            # Visual steering
+            x_offset = zone.center[0] - FRAME_WIDTH // 2
+
+            # For yellow zone: check alignment more strictly
+            if is_yellow and abs(x_offset) > CENTER_TOLERANCE:
+                # Stop and re-align if we've drifted off center
+                if loop_count % 20 == 0:  # Check every 20 loops
+                    self.motor.stop()
+                    self.log(f"YELLOW: Off-center ({x_offset:+d}px), re-aligning...", level="ZONE")
+                    self._align_to_zone(color, tolerance=CENTER_TOLERANCE)
+                    continue
+
             # Check if close enough
             if robot_front_in <= TARGET_DISTANCE:
                 self.motor.stop()
-                self.log(f"Arrived at zone ({robot_front_in:.1f}in)")
+                if is_yellow:
+                    self.log(f"YELLOW ZONE: Arrived at edge ({robot_front_in:.1f}in) - PRECISION!", level="ZONE")
+                else:
+                    self.log(f"Arrived at zone ({robot_front_in:.1f}in)")
                 return True
 
-            # Visual steering
-            x_offset = zone.center[0] - FRAME_WIDTH // 2
             steering = -x_offset * STEERING_KP
             steering = max(-MAX_STEERING, min(MAX_STEERING, steering))
 
@@ -1026,7 +1069,60 @@ class FinalAutonomous:
             self.motor._raven.set_motor_speed_factor(self.motor._L, left_speed, reverse=True)
             self.motor._raven.set_motor_speed_factor(self.motor._R, right_speed, reverse=False)
 
+            # Log progress for yellow zone (more verbose)
+            if is_yellow and loop_count % 15 == 0:
+                self.log(f"YELLOW: {robot_front_in:.1f}in away, offset={x_offset:+d}px, speed={base_speed:.0f}", level="ZONE")
+
             time.sleep(0.05)
+
+    def _align_to_zone(self, color, tolerance=40):
+        """
+        Align robot to center on a zone (like _align_to_can but for zones).
+        Used for precision approach to small yellow zone.
+
+        Returns True if aligned, False if zone lost.
+        """
+        self.log(f"ALIGN ZONE: Centering on {color}_zone...", level="ZONE")
+        MAX_ATTEMPTS = 8
+        target_name = f"{color}_zone"
+
+        for attempt in range(MAX_ATTEMPTS):
+            img, dets, _ = self.frame()
+            if img is None:
+                return False
+
+            # Find zone
+            zone = None
+            for d in dets:
+                if d.is_zone and d.class_name == target_name and d.depth_m > 0:
+                    zone = d
+                    break
+
+            if zone is None:
+                self.log("ALIGN ZONE: Zone lost")
+                return False
+
+            # Check offset from center
+            x_offset = zone.center[0] - FRAME_WIDTH // 2
+
+            if abs(x_offset) <= tolerance:
+                self.log(f"ALIGN ZONE: Centered (offset {x_offset:+d}px)")
+                return True
+
+            # Calculate turn angle
+            turn_deg = -x_offset * 0.04  # Gentler turns for zones
+            turn_deg = max(-10, min(10, turn_deg))
+
+            self.log(f"ALIGN ZONE: offset={x_offset:+d}px, turning {turn_deg:+.1f}°")
+            try:
+                self.motor.turn(turn_deg)
+                time.sleep(0.15)
+            except Exception as e:
+                self.log(f"ALIGN ZONE: Turn error: {e}")
+                return False
+
+        self.log("ALIGN ZONE: Max attempts reached")
+        return False
 
     # =========================================================================
     # PHASE FUNCTIONS - Each phase is a separate function for testing
@@ -1780,6 +1876,322 @@ class FinalAutonomous:
         return True
 
     # =========================================================================
+    # COMPETITION MODE - 2-can stack ONCE, then yellow, then simple loop
+    # =========================================================================
+
+    def run_competition_mode(self):
+        """
+        COMPETITION STRATEGY (Optimized for limited lift operations):
+
+        PHASE 1: 2-CAN STACK (uses lift TWICE - only time we use lift!)
+            Can 1: Search → Approach → Grab → Backup → LIFT UP (#1)
+            Can 2: Search (same color) → Approach → Open → LIFT DOWN (#1) → Grab → LIFT UP (#2)
+            Navigate to matching zone → Deposit → LIFT DOWN (#2)
+
+        PHASE 2: YELLOW CAN (simple mode, NO lift)
+            Search yellow → Approach → Grab → Backup → Yellow zone → Deposit
+
+        PHASE 3: SIMPLE LOOP (NO lift, until time runs out)
+            Search any → Approach → Grab → Backup → Zone → Deposit → Repeat
+
+        After stacking phase: Lower claw 3cm to ensure ground-level for simple grabs.
+
+        LIFT BUDGET: 2 UP + 2 DOWN = 4 total lift operations, ALL in Phase 1
+        """
+        print("\n" + "=" * 70)
+        print("=== COMPETITION MODE ===")
+        print("=== Strategy: 2-can stack → Yellow → Simple loop ===")
+        print("=== Lift budget: 2 UP + 2 DOWN (all in stacking phase) ===")
+        print("=" * 70)
+
+        # Reset state
+        self.abort = False
+        self.cans_collected = 0
+        self.locked_can_color = None
+        total_deposited = 0
+        lift_ups_used = 0
+        lift_downs_used = 0
+
+        # INITIALIZE
+        self.log("=" * 50, level="INIT")
+        self.log("COMPETITION MODE INITIALIZING...", level="INIT")
+        self._safe_claw_open()
+        if self.motor._lift_up:
+            self.motor.lift_down()
+            time.sleep(0.3)
+        self.log("INIT COMPLETE", level="INIT")
+        self.log("=" * 50, level="INIT")
+
+        # =================================================================
+        # PHASE 1: 2-CAN STACK (THE ONLY TIME WE USE LIFT!)
+        # =================================================================
+        print(f"\n{'=' * 70}")
+        print("  PHASE 1: 2-CAN STACK")
+        print(f"{'=' * 70}")
+
+        stacking_success = False
+        stack_color = None
+
+        # ----- CAN 1: Search → Approach → Grab → Backup → Lift UP -----
+        self.log("\n" + "=" * 50, level="STACK")
+        self.log("STACK CAN 1: Searching for first can...", level="STACK")
+        self.log("=" * 50, level="STACK")
+
+        can1 = self._phase_search(run_number=1, target_color=None)
+        if can1 and not self.abort:
+            stack_color = self.locked_can_color
+            self.log(f"STACK CAN 1: Found {stack_color} can!", level="STACK")
+
+            if self._phase_approach(for_stacking=False):
+                if self._phase_grab():
+                    self.log(f"STACK CAN 1: Grabbed {stack_color} can!", level="STACK")
+
+                    # Backup
+                    self.log(f"STACK CAN 1: Backing up {STACK_BACKUP_INCHES}in...", level="STACK")
+                    self._reset_encoders("STACK1_BACKUP")
+                    self.motor.move(-STACK_BACKUP_INCHES)
+                    self._log_encoders("STACK1_BACKUP_END")
+                    time.sleep(0.2)
+
+                    # LIFT UP #1
+                    self.log("STACK CAN 1: LIFTING UP (lift #1 of 2)...", level="LIFT")
+                    if self.motor.lift_up():
+                        lift_ups_used += 1
+                        self.log(f"LIFT UP complete (used {lift_ups_used}/2 ups)", level="LIFT")
+
+                        # ----- CAN 2: Search → Approach → Stack -----
+                        self.log("\n" + "=" * 50, level="STACK")
+                        self.log(f"STACK CAN 2: Searching for another {stack_color} can...", level="STACK")
+                        self.log("=" * 50, level="STACK")
+
+                        can2 = self._phase_search(run_number=2, target_color=stack_color)
+                        if can2 and not self.abort:
+                            if self._phase_approach(for_stacking=True):
+                                # STACK SEQUENCE: Open → Lower → Grab → Lift
+                                self.log("STACK CAN 2: Starting stack sequence...", level="STACK")
+
+                                # Open claw (drop can 1 onto can 2)
+                                self.log("STACK: Opening claw to drop can...", level="STACK")
+                                self._safe_claw_open()
+                                time.sleep(0.3)
+
+                                # LIFT DOWN #1
+                                self.log("STACK: LOWERING (lift down #1 of 2)...", level="LIFT")
+                                if self.motor.lift_down():
+                                    lift_downs_used += 1
+                                    self.log(f"LIFT DOWN complete (used {lift_downs_used}/2 downs)", level="LIFT")
+                                time.sleep(0.3)
+
+                                # Grab the stack
+                                self.log("STACK: Grabbing 2-can stack...", level="STACK")
+                                self._safe_claw_close()
+
+                                if self._verify_grab():
+                                    self.cans_collected = 2
+                                    self.log("STACK: Grabbed 2-can stack!", level="STACK")
+
+                                    # LIFT UP #2
+                                    self.log("STACK: LIFTING stack (lift #2 of 2)...", level="LIFT")
+                                    if self.motor.lift_up():
+                                        lift_ups_used += 1
+                                        self.log(f"LIFT UP complete (used {lift_ups_used}/2 ups)", level="LIFT")
+                                        stacking_success = True
+                                    else:
+                                        self.log("STACK: Lift up failed!", level="WARN")
+                                else:
+                                    self.log("STACK: Grab verification failed", level="WARN")
+                                    self.cans_collected = 1  # At least have 1
+                            else:
+                                self.log("STACK CAN 2: Approach failed", level="WARN")
+                        else:
+                            self.log(f"STACK CAN 2: No {stack_color} can found", level="WARN")
+                    else:
+                        self.log("STACK CAN 1: Lift up failed!", level="WARN")
+                else:
+                    self.log("STACK CAN 1: Grab failed", level="WARN")
+            else:
+                self.log("STACK CAN 1: Approach failed", level="WARN")
+        else:
+            self.log("STACK CAN 1: No can found", level="WARN")
+
+        # ----- DEPOSIT 2-CAN STACK -----
+        if self.cans_collected > 0 and not self.abort:
+            self.log("\n" + "=" * 50, level="STACK")
+            self.log(f"STACK: Depositing {self.cans_collected} {stack_color} can(s)...", level="STACK")
+            self.log("=" * 50, level="STACK")
+
+            # Navigate to matching zone
+            if self._phase_navigate_to_zone():
+                # DEPOSIT with LIFT DOWN #2
+                self.log("STACK DEPOSIT: Lowering and releasing...", level="DEPOSIT")
+
+                if self.motor._lift_up:
+                    self.log("DEPOSIT: LOWERING (lift down #2 of 2)...", level="LIFT")
+                    if self.motor.lift_down():
+                        lift_downs_used += 1
+                        self.log(f"LIFT DOWN complete (used {lift_downs_used}/2 downs)", level="LIFT")
+                    time.sleep(0.3)
+
+                self._safe_claw_open()
+                time.sleep(0.3)
+
+                self.motor.move(-BACKUP_AFTER_DEPOSIT_INCHES)
+
+                total_deposited += self.cans_collected
+                self.log(f"STACK DEPOSIT: Deposited {self.cans_collected} cans! Total: {total_deposited}", level="DEPOSIT")
+                self.cans_collected = 0
+
+        # ----- POST-STACK: Lower claw 3cm for ground-level grabs -----
+        self.log("\n" + "=" * 50, level="ADJUST")
+        self.log("POST-STACK: Adjusting claw height for simple mode...", level="ADJUST")
+        self._lower_claw_partial(3.0)  # Drop 3cm
+        self.log("Claw adjusted for ground-level grabs", level="ADJUST")
+        self.log("=" * 50, level="ADJUST")
+
+        self.log(f"\nLIFT BUDGET USED: {lift_ups_used}/2 ups, {lift_downs_used}/2 downs", level="INFO")
+        self.log("STACKING PHASE COMPLETE - NO MORE LIFT OPERATIONS!", level="INFO")
+
+        # Turn 180° for next phase
+        self.log("Turning 180° for yellow can phase...", level="INFO")
+        self.motor.turn(180)
+        time.sleep(0.3)
+
+        # =================================================================
+        # PHASE 2: YELLOW CAN (Simple mode, NO LIFT)
+        # =================================================================
+        if not self.abort:
+            print(f"\n{'=' * 70}")
+            print("  PHASE 2: YELLOW CAN (Simple - No Lift)")
+            print(f"{'=' * 70}")
+
+            self.log("\n" + "=" * 50, level="YELLOW")
+            self.log("YELLOW PHASE: Searching for yellow can...", level="YELLOW")
+            self.log("=" * 50, level="YELLOW")
+
+            self.cans_collected = 0
+            self.locked_can_color = None
+
+            yellow_can = self._phase_search(run_number=10, target_color='yellow')
+            if yellow_can and not self.abort:
+                self.log("YELLOW: Found yellow can!", level="YELLOW")
+
+                if self._phase_approach(for_stacking=False):
+                    if self._phase_grab():
+                        self.log("YELLOW: Grabbed yellow can!", level="YELLOW")
+
+                        # Backup (NO LIFT!)
+                        self.log(f"YELLOW: Backing up {BACKUP_AFTER_GRAB_INCHES}in (no lift)...", level="YELLOW")
+                        self.motor.move(-BACKUP_AFTER_GRAB_INCHES)
+                        time.sleep(0.2)
+
+                        # Navigate to yellow zone
+                        self.log("YELLOW: Navigating to yellow zone...", level="YELLOW")
+                        self._phase_navigate_to_zone()
+
+                        # Simple deposit (NO LIFT!)
+                        self._phase_deposit_simple()
+                        total_deposited += 1
+                        self.log(f"YELLOW: Deposited! Total: {total_deposited}", level="YELLOW")
+                    else:
+                        self.log("YELLOW: Grab failed", level="WARN")
+                else:
+                    self.log("YELLOW: Approach failed", level="WARN")
+            else:
+                self.log("YELLOW: No yellow can found - moving to simple loop", level="WARN")
+
+            # Turn 180° for simple loop
+            self.motor.turn(180)
+            time.sleep(0.3)
+
+        # =================================================================
+        # PHASE 3: SIMPLE LOOP (NO LIFT, repeat until abort)
+        # =================================================================
+        simple_run = 1
+        while not self.abort:
+            print(f"\n{'=' * 70}")
+            print(f"  PHASE 3: SIMPLE LOOP (Run #{simple_run}) - No Lift")
+            print(f"  Total deposited so far: {total_deposited}")
+            print(f"{'=' * 70}")
+
+            self.cans_collected = 0
+            self.locked_can_color = None
+
+            # Search for any can
+            can = self._phase_search(run_number=100 + simple_run, target_color=None)
+            if can is None:
+                self.log("SIMPLE: No can found - ending", level="WARN")
+                break
+
+            # Approach
+            if not self._phase_approach(for_stacking=False):
+                self.log("SIMPLE: Approach failed", level="WARN")
+                simple_run += 1
+                continue
+
+            # Grab
+            if not self._phase_grab():
+                self.log("SIMPLE: Grab failed", level="WARN")
+                simple_run += 1
+                continue
+
+            grabbed_color = self.locked_can_color
+
+            # Backup (NO LIFT!)
+            self.log(f"SIMPLE: Backing up {BACKUP_AFTER_GRAB_INCHES}in...", level="SIMPLE")
+            self.motor.move(-BACKUP_AFTER_GRAB_INCHES)
+            time.sleep(0.2)
+
+            # Navigate to zone
+            self._phase_navigate_to_zone()
+
+            # Deposit (NO LIFT!)
+            self._phase_deposit_simple()
+            total_deposited += 1
+
+            self.log(f"SIMPLE RUN #{simple_run}: Deposited {grabbed_color} can. Total: {total_deposited}", level="SIMPLE")
+
+            # Turn 180° for next run
+            self.motor.turn(180)
+            time.sleep(0.3)
+
+            simple_run += 1
+
+        # Clean up
+        self.motor.stop()
+
+        print(f"\n{'=' * 70}")
+        print(f"  COMPETITION MODE COMPLETE!")
+        print(f"  Total cans deposited: {total_deposited}")
+        print(f"  Lift operations used: {lift_ups_used} ups, {lift_downs_used} downs")
+        print(f"{'=' * 70}")
+
+        return total_deposited
+
+    def _lower_claw_partial(self, cm):
+        """
+        Lower claw by a specific amount (partial lift).
+        Used after stacking to reset claw to ground level.
+
+        Args:
+            cm: How many cm to lower
+        """
+        from config import LEAD_SCREW_CM_PER_REV, STEPPER_STEPS_PER_REV, LIFT_STEP_DELAY
+        from adafruit_motor import stepper
+
+        steps = int((cm / LEAD_SCREW_CM_PER_REV) * STEPPER_STEPS_PER_REV)
+        self.log(f"PARTIAL LOWER: {cm}cm = {steps} steps", level="LIFT")
+
+        try:
+            self.motor._init_stepper()
+            for i in range(steps):
+                self.motor._stepper_kit.stepper1.onestep(direction=stepper.BACKWARD, style=stepper.DOUBLE)
+                time.sleep(LIFT_STEP_DELAY)
+            self.motor._stepper_kit.stepper1.release()
+            self.log(f"PARTIAL LOWER: Complete", level="LIFT")
+        except Exception as e:
+            self.log(f"PARTIAL LOWER: Error - {e}", level="ERROR")
+
+    # =========================================================================
     # PHASE UNIT TESTS - Test each phase individually
     # =========================================================================
 
@@ -2121,13 +2533,16 @@ class FinalAutonomous:
     def test_lift(self):
         """
         Interactive lift stepper motor calibration test.
-        CH5 provides 12V to Adafruit HAT, stepper2 (M3/M4) controls the motor.
+        CH5 provides 12V to Adafruit HAT, stepper1 (M1/M2) controls the motor.
+
+        Lead screw calibration: 0.8cm per revolution, 200 steps per revolution
+        To lift 8cm: (8.0 / 0.8) * 200 = 2000 steps
 
         Keys:
             U - Lift UP (run test_steps at test_delay)
             D - Lift DOWN (run test_steps at test_delay)
-            +/= - Increase steps by 50
-            -/_ - Decrease steps by 50
+            +/= - Increase steps by 100
+            -/_ - Decrease steps by 100
             ]/} - Increase delay (slower)
             [/{ - Decrease delay (faster)
             1 - Single step UP
@@ -2136,25 +2551,34 @@ class FinalAutonomous:
             R - Reset lift state (mark as down)
             Q - Quit test
         """
-        from config import LIFT_STEPS, LIFT_STEP_DELAY
+        from config import (LIFT_STEPS, LIFT_STEP_DELAY, LIFT_DISTANCE_CM,
+                           LEAD_SCREW_CM_PER_REV, STEPPER_STEPS_PER_REV)
         from adafruit_motor import stepper
 
         print("\n" + "="*60)
         print("=== LIFT STEPPER CALIBRATION TEST ===")
         print("="*60)
         print("  CH5 = 12V power to Adafruit HAT")
-        print("  Stepper2 (M3/M4) = motor control")
+        print("  Stepper1 (M1/M2) = motor control")
         print()
-        print(f"  Current LIFT_STEPS:      {LIFT_STEPS}")
-        print(f"  Current LIFT_STEP_DELAY: {LIFT_STEP_DELAY}s")
+        print("  LEAD SCREW CALIBRATION:")
+        print(f"    CM per revolution:    {LEAD_SCREW_CM_PER_REV} cm")
+        print(f"    Steps per revolution: {STEPPER_STEPS_PER_REV}")
+        print(f"    Target lift distance: {LIFT_DISTANCE_CM:.1f} cm")
+        print()
+        print(f"  CALCULATED:")
+        print(f"    LIFT_STEPS:      {LIFT_STEPS} steps")
+        print(f"    LIFT_STEP_DELAY: {LIFT_STEP_DELAY}s")
+        est_time = LIFT_STEPS * LIFT_STEP_DELAY
+        print(f"    Estimated time:  {est_time:.1f}s per lift")
         print()
         print("  Keys:")
         print("    U - Lift UP (full movement)")
         print("    D - Lift DOWN (full movement)")
         print("    1 - Single step UP")
         print("    2 - Single step DOWN")
-        print("    +/= - Increase steps by 50")
-        print("    -/_ - Decrease steps by 50")
+        print("    +/= - Increase steps by 100")
+        print("    -/_ - Decrease steps by 100")
         print("    ]/} - Increase delay (slower)")
         print("    [/{ - Decrease delay (faster)")
         print("    S - Release stepper")
@@ -2208,36 +2632,46 @@ class FinalAutonomous:
                 self.motor._stepper_kit.stepper1.release()
 
             elif key == ord('u') or key == ord('U'):
-                print(f"  Lifting UP ({test_steps} steps, delay {test_delay:.3f}s)...")
+                cm_est = (test_steps / STEPPER_STEPS_PER_REV) * LEAD_SCREW_CM_PER_REV
+                est_time = test_steps * test_delay
+                print(f"  Lifting UP {cm_est:.1f}cm ({test_steps} steps, ~{est_time:.1f}s)...")
                 for i in range(test_steps):
-                    self.motor._stepper_kit.stepper1.onestep(direction=stepper.FORWARD, style=stepper.SINGLE)
+                    self.motor._stepper_kit.stepper1.onestep(direction=stepper.FORWARD, style=stepper.DOUBLE)
                     time.sleep(test_delay)
+                # Release to prevent overheating
+                self.motor._stepper_kit.stepper1.release()
                 self.motor._lift_up = True
-                print(f"  Lift UP complete")
+                print(f"  Lift UP complete & RELEASED")
 
             elif key == ord('d') or key == ord('D'):
-                print(f"  Lowering DOWN ({test_steps} steps, delay {test_delay:.3f}s)...")
+                cm_est = (test_steps / STEPPER_STEPS_PER_REV) * LEAD_SCREW_CM_PER_REV
+                est_time = test_steps * test_delay
+                print(f"  Lowering DOWN {cm_est:.1f}cm ({test_steps} steps, ~{est_time:.1f}s)...")
                 for i in range(test_steps):
                     self.motor._stepper_kit.stepper1.onestep(direction=stepper.BACKWARD, style=stepper.DOUBLE)
                     time.sleep(test_delay)
+                # Release to prevent overheating
+                self.motor._stepper_kit.stepper1.release()
                 self.motor._lift_up = False
-                print(f"  Lift DOWN complete")
+                print(f"  Lift DOWN complete & RELEASED")
 
             elif key == ord('1'):
-                print("  Single step UP")
-                self.motor._stepper_kit.stepper1.onestep(direction=stepper.FORWARD, style=stepper.SINGLE)
+                print("  Single step UP (DOUBLE)")
+                self.motor._stepper_kit.stepper1.onestep(direction=stepper.FORWARD, style=stepper.DOUBLE)
 
             elif key == ord('2'):
-                print("  Single step DOWN")
+                print("  Single step DOWN (DOUBLE)")
                 self.motor._stepper_kit.stepper1.onestep(direction=stepper.BACKWARD, style=stepper.DOUBLE)
 
             elif key == ord('+') or key == ord('='):
-                test_steps = min(2000, test_steps + 50)
-                print(f"  Steps increased to {test_steps}")
+                test_steps = min(4000, test_steps + 100)
+                cm_est = (test_steps / STEPPER_STEPS_PER_REV) * LEAD_SCREW_CM_PER_REV
+                print(f"  Steps increased to {test_steps} (~{cm_est:.1f}cm)")
 
             elif key == ord('-') or key == ord('_'):
-                test_steps = max(10, test_steps - 50)
-                print(f"  Steps decreased to {test_steps}")
+                test_steps = max(100, test_steps - 100)
+                cm_est = (test_steps / STEPPER_STEPS_PER_REV) * LEAD_SCREW_CM_PER_REV
+                print(f"  Steps decreased to {test_steps} (~{cm_est:.1f}cm)")
 
             elif key == ord(']') or key == ord('}'):
                 test_delay = min(0.1, test_delay + 0.005)
@@ -2252,10 +2686,13 @@ class FinalAutonomous:
                 print("  State reset to DOWN")
 
         cv2.destroyWindow('Lift Test')
+        cm_est = (test_steps / STEPPER_STEPS_PER_REV) * LEAD_SCREW_CM_PER_REV
+        est_time = test_steps * test_delay
         print(f"\nFinal test values:")
-        print(f"  Steps: {test_steps}")
+        print(f"  Steps: {test_steps} (~{cm_est:.1f}cm)")
         print(f"  Delay: {test_delay:.3f}s")
-        print(f"To save, update in log.txt:")
+        print(f"  Estimated time: {est_time:.1f}s per lift")
+        print(f"\nTo save, update in log.txt:")
         print(f"  LIFT_STEPS = {test_steps}")
         print(f"  LIFT_STEP_DELAY = {test_delay}")
 
@@ -2285,6 +2722,7 @@ class TestRunner:
         print("AVAILABLE COMMANDS:")
         print("=" * 60)
         print("  AUTONOMOUS MODES:")
+        print("  [K] - COMPETITION mode (2-stack → yellow → simple loop)")
         print("  [F] - Full autonomous (3-can STACKING mode)")
         print("  [N] - SIMPLE mode (no stacking - one can at a time)")
         print("  [Y] - SIMPLE mode with YELLOW priority")
@@ -2379,18 +2817,20 @@ class TestRunner:
                            cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1)
 
                 # Instructions (smaller)
-                cv2.rectangle(disp, (0, 35), (210, 145), (30, 30, 30), -1)
-                cv2.putText(disp, "[F] Stacking [N] Simple", (5, 50),
+                cv2.rectangle(disp, (0, 35), (220, 160), (30, 30, 30), -1)
+                cv2.putText(disp, "[K] COMPETITION (2-stack+yellow)", (5, 50),
                            cv2.FONT_HERSHEY_SIMPLEX, 0.4, (0, 255, 0), 1)
-                cv2.putText(disp, "[Y]ellow [G]reen [R]ed priority", (5, 65),
+                cv2.putText(disp, "[F] 3-Stack [N] Simple loop", (5, 65),
+                           cv2.FONT_HERSHEY_SIMPLEX, 0.4, (0, 200, 200), 1)
+                cv2.putText(disp, "[Y]ellow [G]reen [R]ed priority", (5, 80),
                            cv2.FONT_HERSHEY_SIMPLEX, 0.4, (0, 255, 255), 1)
-                cv2.putText(disp, "[S] Single-can test", (5, 80),
+                cv2.putText(disp, "[S] Single-can test", (5, 95),
                            cv2.FONT_HERSHEY_SIMPLEX, 0.4, (0, 200, 255), 1)
-                cv2.putText(disp, "[1-8] Phase tests", (5, 95),
+                cv2.putText(disp, "[1-8] Phase tests", (5, 110),
                            cv2.FONT_HERSHEY_SIMPLEX, 0.4, (255, 200, 0), 1)
-                cv2.putText(disp, "[C] Claw [L] Lift [D] Depth", (5, 110),
+                cv2.putText(disp, "[C] Claw [L] Lift [D] Depth", (5, 125),
                            cv2.FONT_HERSHEY_SIMPLEX, 0.4, (200, 200, 200), 1)
-                cv2.putText(disp, "[H] Help [Q] Quit [ESC] Abort", (5, 125),
+                cv2.putText(disp, "[H] Help [Q] Quit [ESC] Abort", (5, 140),
                            cv2.FONT_HERSHEY_SIMPLEX, 0.4, (150, 150, 150), 1)
 
                 # Status
@@ -2410,6 +2850,9 @@ class TestRunner:
                     self.print_help()
 
                 # === AUTONOMOUS MODES ===
+                elif k == ord('k') or k == ord('K'):
+                    # COMPETITION mode - 2-stack then yellow then simple loop
+                    self.auto.run_competition_mode()
                 elif k == ord('f') or k == ord('F'):
                     # Full stacking mode (3-can)
                     self.auto.run(stack_mode=True)
