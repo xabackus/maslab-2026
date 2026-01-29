@@ -48,8 +48,8 @@ TURN_SETTLE = 0.05        # Settle time after turn
 # GAME PHASE CONSTANTS
 # =============================================================================
 EXIT_BOX_DIST = 12        # Drive 1 foot to exit starting box
-BLIND_DRIVE_CM = 18       # Drive 18cm when can enters blind spot (35cm depth)
-BLIND_DRIVE_INCHES = BLIND_DRIVE_CM / 2.54  # ~7 inches
+BLIND_DRIVE_INCHES = 7.48 # Proven value from final_test.py testing
+BLIND_CENTER_TOLERANCE = 40  # Must be within 40px of center before blind drive
 
 from claw import Claw
 
@@ -516,13 +516,41 @@ class TournamentExploration:
         return nearest_color, nearest
 
     def _get_can_in_view(self):
-        """Check if any can is currently in camera view. Returns (color, detection) or (None, None)."""
+        """Check if any can is currently in camera view. Returns (color, detection) or (None, None).
+        NOTE: This uses _detect_objects which takes 3 frames - slow! Use _fast_detect for approach loop."""
         cans, _ = self._detect_objects(show_feed=True)
         if cans:
             # Return the closest/largest can
             best = max(cans, key=lambda c: c['confidence'])
             return best['color'], best
         return None, None
+
+    def _fast_detect(self):
+        """Fast single-frame detection for approach loop. Returns (color, depth_cm, x_offset) or (None, None, None)."""
+        img, depth_frame = self.cam.get_frames()
+        if img is None:
+            return None, None, None
+
+        dets = self.yolo.detect(img, self.cam.get_depth_at_box)
+
+        # Find best can
+        cans = [d for d in dets if d.is_can and d.depth_m > 0]
+        if not cans:
+            return None, None, None
+
+        best = min(cans, key=lambda d: d.depth_m)  # Closest can
+        depth_cm = best.depth_m * 100
+        x_offset = best.center[0] - FRAME_WIDTH // 2
+        color = best.class_name.replace('_can', '')
+
+        # Display
+        disp = self.yolo.draw(img.copy())
+        cv2.putText(disp, f"{depth_cm:.0f}cm x={x_offset:+d}", (10, 30),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
+        cv2.imshow('Camera', disp)
+        cv2.waitKey(1)
+
+        return color, depth_cm, x_offset
 
     def _angle_to_target(self, target_x, target_y):
         """Calculate angle to turn toward a target world position."""
@@ -537,59 +565,107 @@ class TournamentExploration:
         """
         Approach a can using visual feedback.
         Returns (success, color, final_depth_cm) when can reaches blind spot.
+
+        Uses fast single-frame detection, proper steering sign, and
+        center verification before blind drive.
         """
         self.log("Starting visual approach...")
+
+        # Reset encoders for drift correction during approach
+        self.motor._init()
+        self.motor._raven.set_motor_encoder(self.motor._L, 0)
+        self.motor._raven.set_motor_encoder(self.motor._R, 0)
+
         lost_frames = 0
-        max_lost = 5  # Reduced - if we lose it at close range, it's in blind spot
+        max_lost = 5
         last_depth_cm = 999
         last_color = None
+        loop_count = 0
+
+        # Steering constants (matched to final_test.py)
+        APPROACH_STEERING_KP = 0.10
+        APPROACH_MAX_STEERING = 8
+        ENCODER_KP = 0.01
+        MAX_ENCODER_COR = 3
 
         while not self.abort:
-            color, can = self._get_can_in_view()
+            loop_count += 1
 
-            if can is None:
+            # FAST single-frame detection (not slow 3-frame _detect_objects)
+            color, depth_cm, x_offset = self._fast_detect()
+
+            if depth_cm is None:
                 lost_frames += 1
 
-                # KEY FIX: If we were close when we lost it, it's in the blind spot!
-                if last_depth_cm <= 50:  # Was within 50cm when lost
+                # If we were close when we lost it, it's in the blind spot!
+                if last_depth_cm <= 50:
                     self.motor.stop()
                     self.log(f"  Can disappeared at {last_depth_cm:.0f}cm - IN BLIND SPOT")
                     return True, last_color, last_depth_cm
 
-                self.log(f"  Lost can ({lost_frames}/{max_lost}) last depth={last_depth_cm:.0f}cm")
                 if lost_frames >= max_lost:
                     self.motor.stop()
-                    self.log("  Can lost - aborting approach")
+                    self.log(f"  Can lost after {max_lost} frames - aborting")
                     return False, None, 0
                 time.sleep(0.02)
                 continue
 
             lost_frames = 0
-            depth_cm = can['depth_cm']
-            x_offset = can['x_offset']
             last_depth_cm = depth_cm
             last_color = color
 
-            # Check if in blind spot (depth sensor says close enough)
+            # Check if at blind spot threshold
             if depth_cm <= BLIND_SPOT_DEPTH_CM:
+                # MUST BE CENTERED before going blind!
+                if abs(x_offset) > BLIND_CENTER_TOLERANCE:
+                    # Not centered - keep steering, don't go blind yet
+                    self.log(f"  Near blind but off-center ({x_offset:+d}px), adjusting...")
+                    steering = -x_offset * APPROACH_STEERING_KP  # NEGATIVE sign!
+                    steering = max(-APPROACH_MAX_STEERING, min(APPROACH_MAX_STEERING, steering))
+                    left_speed = max(0, min(100, 15 - steering))
+                    right_speed = max(0, min(100, 15 + steering))
+                    self.motor._raven.set_motor_speed_factor(self.motor._L, left_speed, reverse=True)
+                    self.motor._raven.set_motor_speed_factor(self.motor._R, right_speed, reverse=False)
+                    time.sleep(0.02)
+                    continue
+
+                # Centered enough - proceed to blind drive
                 self.motor.stop()
-                self.log(f"  Can at {depth_cm:.0f}cm - entering blind spot")
+                self.log(f"  At blind spot ({depth_cm:.0f}cm), centered ({x_offset:+d}px) - BLIND DRIVE")
                 return True, color, depth_cm
 
-            # Steering correction to center on can
-            steering = x_offset * STEERING_KP
-            steering = max(-MAX_STEERING, min(MAX_STEERING, steering))
+            # Visual steering: NEGATIVE sign (if can is right, x_offset > 0, steer right = slow right wheel)
+            steering = -x_offset * APPROACH_STEERING_KP
+            steering = max(-APPROACH_MAX_STEERING, min(APPROACH_MAX_STEERING, steering))
 
-            # Speed based on distance - slower when close for control
+            # Encoder correction for drift
+            left_counts = abs(self.motor._raven.get_motor_encoder(self.motor._L))
+            right_counts = abs(self.motor._raven.get_motor_encoder(self.motor._R))
+            encoder_diff = right_counts - left_counts
+            encoder_cor = encoder_diff * ENCODER_KP
+            encoder_cor = max(-MAX_ENCODER_COR, min(MAX_ENCODER_COR, encoder_cor))
+
+            # Speed based on distance
             if depth_cm > 60:
                 speed = 35
             elif depth_cm > 45:
                 speed = 25
             else:
-                speed = 18  # Slow when close
+                speed = 18
 
-            # Drive with steering
-            self.motor.drive_forward_continuous(speed, steering)
+            # Apply speeds directly (like final_test.py)
+            left_speed = speed + encoder_cor - steering
+            right_speed = speed - encoder_cor + steering
+            left_speed = max(0, min(100, left_speed))
+            right_speed = max(0, min(100, right_speed))
+
+            self.motor._raven.set_motor_speed_factor(self.motor._L, left_speed, reverse=True)
+            self.motor._raven.set_motor_speed_factor(self.motor._R, right_speed, reverse=False)
+
+            # Log every 10 loops
+            if loop_count % 10 == 0:
+                self.log(f"  {depth_cm:.0f}cm x={x_offset:+d} L={left_speed:.0f} R={right_speed:.0f}")
+
             time.sleep(0.02)
 
         self.motor.stop()
@@ -597,12 +673,24 @@ class TournamentExploration:
 
     def _blind_grab(self):
         """Drive forward blind and close claw."""
-        self.log(f"Blind drive {BLIND_DRIVE_INCHES:.1f}\" and grab...")
+        self.log(f"Blind drive {BLIND_DRIVE_INCHES:.2f}\" and grab...")
+
+        # Reset encoders for accurate blind drive
+        self.motor._init()
+        self.motor._raven.set_motor_encoder(self.motor._L, 0)
+        self.motor._raven.set_motor_encoder(self.motor._R, 0)
+
         self.motor.move(BLIND_DRIVE_INCHES)
         time.sleep(0.1)
         self.claw.close()
         time.sleep(0.3)
-        self.log("Claw closed!")
+
+        # Quick verification - check claw position
+        claw_pos = self.claw.position
+        if claw_pos is not None and claw_pos > 50:
+            self.log(f"Claw closed at position {claw_pos} - likely grabbed!")
+        else:
+            self.log(f"Claw position {claw_pos} - may have missed")
 
     def game_phase(self):
         """
