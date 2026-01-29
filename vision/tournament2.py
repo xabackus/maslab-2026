@@ -450,16 +450,33 @@ class TournamentExploration:
                 time.sleep(TURN_SETTLE)
 
         # =====================================================================
-        # EXPLORATION COMPLETE - User will carry robot back to origin
+        # RETURN TO ORIGIN (turn already done at last stop)
         # =====================================================================
-        self.motor.stop()
-        self.log("--- EXPLORATION COMPLETE ---")
-        self.log(">>> CARRY ROBOT BACK TO START POSITION <<<")
-        self.log(">>> Place at origin, facing forward, then press G <<<")
+        if self.abort: return
 
-        # Reset position for game phase (user places robot at origin)
+        self.log(f"--- Driving {RETURN_DIST}\" back to origin ---")
+        self.motor.move(RETURN_DIST)
+        # Reset position to origin (encoder-based return should be accurate)
         self.pos_x = 0.0
         self.pos_y = 0.0
+        self._log_pos("Back at origin")
+        if self.abort: return
+
+        # =====================================================================
+        # FACE THE BOARD + HEADING CORRECTION
+        # =====================================================================
+        self.log("--- Turning 180° to face the board ---")
+        self.motor.turn(180)
+        time.sleep(TURN_SETTLE)
+
+        # Correct heading to exactly 0° (compensate for accumulated error)
+        final_heading = self._get_heading()
+        if abs(final_heading) > 2:
+            self.log(f"  Heading correction: {final_heading:.1f}° -> 0°")
+            self.motor.turn(-final_heading)
+            time.sleep(TURN_SETTLE)
+
+        self._log_pos("FINAL - Ready for game")
 
         # Print timing
         explore_duration = time.time() - explore_start_time
