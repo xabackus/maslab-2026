@@ -1523,43 +1523,43 @@ class TournamentExploration:
             self._remove_can_from_map(grabbed_color)
 
             # =====================================================
-            # STEP 3: FIND TARGET ZONE
+            # STEP 3: NAVIGATE TO TARGET ZONE (use map directly!)
             # =====================================================
-            # Strategy:
-            # 1. ALWAYS turn 180° first (zones are behind after grabbing)
-            # 2. Then use map data as HINT to refine direction
-            # 3. Visual search from there
-            # =====================================================
-            self.log("--- STEP 3: Finding zone ---")
+            self.log("--- STEP 3: Navigating to zone ---")
 
-            # ALWAYS turn 180° first - zones are behind us after grabbing
-            self.log("  Turning 180° (zones behind after grab)...")
-            self.motor.turn(180)
+            # Find target zone from map (matching color or nearest)
+            zone_color, zone_data = self._find_target_zone(grabbed_color)
 
-            # If we know where the zone is, use it as a hint to refine direction
-            if grabbed_color in self.zones_found:
-                zone_data = self.zones_found[grabbed_color]
-                hint_angle = self._angle_to_target(zone_data['world_x'], zone_data['world_y'])
-                self.log(f"  {grabbed_color.upper()} zone hint at ({zone_data['world_x']:.0f}\", {zone_data['world_y']:.0f}\")")
+            if zone_data is not None:
+                # We KNOW where the zone is - turn directly toward it
+                turn_angle = self._angle_to_target(zone_data['world_x'], zone_data['world_y'])
+                zone_dist = math.sqrt((zone_data['world_x'] - self.pos_x)**2 +
+                                      (zone_data['world_y'] - self.pos_y)**2)
+                self.log(f"  {zone_color.upper()} zone at ({zone_data['world_x']:.0f}\", {zone_data['world_y']:.0f}\")")
                 self.log(f"  Current pos: ({self.pos_x:.0f}\", {self.pos_y:.0f}\"), heading: {self._get_heading():.0f}°")
-                # Only use hint if it's a reasonable adjustment (not a huge turn)
-                if abs(hint_angle) < 90:
-                    self.log(f"  Adjusting {hint_angle:.0f}° toward zone hint...")
-                    self.motor.turn(hint_angle)
-                else:
-                    self.log(f"  Hint angle {hint_angle:.0f}° too large - ignoring, will search visually")
+                self.log(f"  Turn {turn_angle:.0f}°, distance {zone_dist:.0f}\"")
+
+                # Turn toward zone
+                self.motor.turn(turn_angle)
+
+                # Drive most of the way (stop 24" short for visual approach)
+                drive_dist = max(0, zone_dist - 24)
+                if drive_dist > 6:
+                    self.log(f"  Driving {drive_dist:.0f}\" toward zone...")
+                    self.motor.move(drive_dist)
+                    self._update_pos(drive_dist)
             else:
-                self.log(f"  No {grabbed_color} zone in map - will search visually")
+                # No zones in map at all - turn 180° and search visually
+                self.log("  No zones in map - turning 180° and searching...")
+                self.motor.turn(180)
 
-            # Survey for zone - ONLY accept matching color if we know it exists
-            matching_zone_exists = grabbed_color in self.zones_found
-            zone_found = self._search_for_zone(grabbed_color, strict=matching_zone_exists)
+            # Visual search to verify we're facing the zone
+            zone_found = self._search_for_zone(grabbed_color, strict=(zone_data is not None))
 
-            # If not found, move forward and try again (up to 24")
+            # If not found after map navigation, something's wrong - try moving forward
             if not zone_found:
-                self.log("  No zone visible - searching forward...")
+                self.log("  Zone not visible - searching forward...")
                 for search_step in range(3):  # Max 3 x 8" = 24"
-                    # Check blue safety before moving
                     is_safe, blue_dist = self._check_blue_safe()
                     if not is_safe:
                         self.log(f"  Blue line at {blue_dist*100:.0f}cm - stopping search")
@@ -1569,15 +1569,14 @@ class TournamentExploration:
                     self.motor.move(8)
                     self._update_pos(8)
 
-                    zone_found = self._search_for_zone(grabbed_color, strict=matching_zone_exists)
+                    zone_found = self._search_for_zone(grabbed_color, strict=False)
                     if zone_found:
                         break
 
             if not zone_found:
-                # No zone found after searching - just release here
-                self.log("  No zone found after search - releasing can here")
+                self.log("  No zone found - releasing can here")
                 self.claw.open()
-                self.motor.move(-6)  # Back up
+                self.motor.move(-6)
                 self._update_pos(-6)
                 cans_deposited += 1
                 continue
