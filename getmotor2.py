@@ -1,97 +1,112 @@
 import time
 import board
 import sys
+import select
+import tty
+import termios
 from adafruit_motor import stepper
 from adafruit_motorkit import MotorKit
 from raven import Raven
 
-# --- CONFIGURATION (MATCHING YOUR SNIPPET) ---
+# --- CONFIGURATION ---
 POWER_SUPPLY_PORT = Raven.MotorChannel.CH5 
-USE_STEPPER_2 = False  # Set False for M1/M2
+USE_STEPPER_2 = False 
 
-# --- YOUR SPECIFIC CONSTANTS ---
-STEP_DELAY = 0.0020 # Slow speed (as requested)
+# SPEED
+STEP_DELAY = 0.002
 
-# --- HEIGHT CALCULATION ---
-# Target: Stack of two cans (12.3 - 5.3 = 7.0 cm)
-CM_PER_REVOLUTION = 0.8     # T8 Lead screw standard
-STEPS_PER_REVOLUTION = 200
-TARGET_DISTANCE_CM = 7.0    
-
-def cm_to_steps(dist_cm):
-    revs = dist_cm / CM_PER_REVOLUTION
-    return int(revs * STEPS_PER_REVOLUTION)
+# --- KEYBOARD INPUT HELPER ---
+def get_key_non_blocking():
+    """Checks if a key is pressed without stopping the code."""
+    if select.select([sys.stdin], [], [], 0) == ([sys.stdin], [], []):
+        return sys.stdin.read(1)
+    return None
 
 def main():
-    print("Initializing Raven (Power Supply)...")
+    # 1. SETUP HARDWARE
+    print("Initializing...")
     try:
         raven_board = Raven()
-    except Exception as e:
-        print(f"Error connecting to Raven: {e}")
-        return
-
-    print("Initializing Adafruit HAT (Stepper Controller)...")
-    try:
         kit = MotorKit(i2c=board.I2C())
-    except Exception as e:
-        print("Error finding Adafruit HAT.")
-        return
-
-    try:
-        # 1. TURN ON POWER (Your Settings)
-        print("Step 1: Raven activating 12V Power on CH5...")
+        
+        # Power ON
         raven_board.set_motor_mode(POWER_SUPPLY_PORT, Raven.MotorMode.DIRECT)
         raven_board.set_motor_torque_factor(POWER_SUPPLY_PORT, 100)
-        raven_board.set_motor_speed_factor(POWER_SUPPLY_PORT, 100, reverse=False)
-        time.sleep(1.0) 
+        raven_board.set_motor_speed_factor(POWER_SUPPLY_PORT, 100)
+        time.sleep(1.0)
 
-        # 2. SELECT STEPPER
         active_stepper = kit.stepper2 if USE_STEPPER_2 else kit.stepper1
 
-        # 3. CALCULATE STEPS (7cm)
-        steps_needed = cm_to_steps(TARGET_DISTANCE_CM)
+    except Exception as e:
+        print(f"Error: {e}")
+        return
 
-        print("\n--- READY ---")
-        print(f"Distance: {TARGET_DISTANCE_CM} cm ({steps_needed} steps)")
-        print(f"Speed:    {STEP_DELAY} sec/step (Note: This will take ~90 seconds)")
-        print("Commands: [f] Forward (Single Coil)  [b] Backward (Double Coil)  [q] Quit")
+    # 2. SETUP TERMINAL (To read keys instantly without Enter)
+    old_settings = termios.tcgetattr(sys.stdin)
+    tty.setcbreak(sys.stdin.fileno())
 
+    print("\n--- MEASUREMENT MODE ---")
+    print("1. Press 'f' or 'b' to START moving.")
+    print("2. Watch your ruler.")
+    print("3. Press 'd' to STOP exactly at 7.5cm.")
+    print("   (Press 'q' to quit)")
+
+    try:
         while True:
-            cmd = input("\nCommand (f/b/q): ").lower().strip()
+            # Wait for start command
+            char = sys.stdin.read(1) 
 
-            if cmd == 'q':
+            if char == 'q':
                 break
-
-            elif cmd == 'f':
-                print(f"Moving Forward {steps_needed} steps (SINGLE coil style)...")
-                for i in range(steps_needed):
-                    # YOUR REQUEST: Forward uses SINGLE style
-                    active_stepper.onestep(direction=stepper.FORWARD, style=stepper.SINGLE)
-                    time.sleep(STEP_DELAY)
+            
+            direction = None
+            if char == 'f':
+                direction = stepper.FORWARD
+                print("\n>>> MOVING FORWARD... Press 'd' to STOP!")
+            elif char == 'b':
+                direction = stepper.BACKWARD
+                print("\n>>> MOVING BACKWARD... Press 'd' to STOP!")
+            
+            if direction:
+                # --- START TIMER ---
+                start_time = time.time()
+                steps_taken = 0
                 
-                active_stepper.release()
-                print(">> Done.")
-
-            elif cmd == 'b':
-                print(f"Moving Backward {steps_needed} steps (DOUBLE coil style)...")
-                for i in range(steps_needed):
-                    # YOUR REQUEST: Backward uses DOUBLE style
-                    active_stepper.onestep(direction=stepper.BACKWARD, style=stepper.DOUBLE)
+                # Move until 'd' is pressed
+                while True:
+                    active_stepper.onestep(direction=direction, style=stepper.DOUBLE)
                     time.sleep(STEP_DELAY)
+                    steps_taken += 1
+                    
+                    # Check for 'd' key
+                    key = get_key_non_blocking()
+                    if key == 'd':
+                        break # STOP LOOP
                 
+                # --- STOP TIMER ---
+                end_time = time.time()
+                duration = end_time - start_time
+                
+                # Stop Motor
                 active_stepper.release()
-                print(">> Done.")
+                
+                print(f"\n>>> STOPPED.")
+                print(f"Time:  {duration:.4f} seconds")
+                print(f"Steps: {steps_taken}")
 
     except KeyboardInterrupt:
         print("\nInterrupted.")
 
     finally:
-        print("SHUTDOWN: Cutting power...")
+        # Restore terminal and shutdown
+        termios.tcsetattr(sys.stdin, termios.TCSADRAIN, old_settings)
+        print("\nShutting down...")
         if 'kit' in locals():
             kit.stepper1.release()
             kit.stepper2.release()
-        raven_board.set_motor_speed_factor(POWER_SUPPLY_PORT, 0)
-        raven_board.set_motor_mode(POWER_SUPPLY_PORT, Raven.MotorMode.DISABLE)
+        if 'raven_board' in locals():
+            raven_board.set_motor_speed_factor(POWER_SUPPLY_PORT, 0)
+            raven_board.set_motor_mode(POWER_SUPPLY_PORT, Raven.MotorMode.DISABLE)
 
 if __name__ == "__main__":
     main()
