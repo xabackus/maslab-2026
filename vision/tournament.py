@@ -626,22 +626,38 @@ class TournamentExploration:
 
             # Check if at blind spot threshold
             if depth_cm <= BLIND_SPOT_DEPTH_CM:
-                # MUST BE CENTERED before going blind!
-                if abs(x_offset) > BLIND_CENTER_TOLERANCE:
-                    # Not centered - keep steering, don't go blind yet
-                    self.log(f"  Near blind but off-center ({x_offset:+d}px), adjusting...")
-                    steering = -x_offset * APPROACH_STEERING_KP  # NEGATIVE sign!
-                    steering = max(-APPROACH_MAX_STEERING, min(APPROACH_MAX_STEERING, steering))
-                    left_speed = max(0, min(100, 15 - steering))
-                    right_speed = max(0, min(100, 15 + steering))
-                    self.motor._raven.set_motor_speed_factor(self.motor._L, left_speed, reverse=True)
-                    self.motor._raven.set_motor_speed_factor(self.motor._R, right_speed, reverse=False)
-                    time.sleep(0.02)
-                    continue
-
-                # Centered enough - proceed to blind drive
+                # STOP and CENTER before going blind!
                 self.motor.stop()
-                self.log(f"  At blind spot ({depth_cm:.0f}cm), centered ({x_offset:+d}px) - BLIND DRIVE")
+                self.log(f"  At blind spot ({depth_cm:.0f}cm) - CENTERING before blind drive...")
+
+                # Centering loop - keep adjusting until centered
+                center_attempts = 0
+                while abs(x_offset) > BLIND_CENTER_TOLERANCE and center_attempts < 50:
+                    center_attempts += 1
+
+                    # Turn toward the can (small increments)
+                    turn_amount = -x_offset * 0.03  # Small gain for fine adjustment
+                    turn_amount = max(-8, min(8, turn_amount))  # Limit turn size
+
+                    if abs(turn_amount) < 1:
+                        turn_amount = 1 if x_offset < 0 else -1  # Minimum turn
+
+                    self.log(f"    Centering: x={x_offset:+d}px, turn {turn_amount:.1f}deg")
+                    self.motor.turn(turn_amount)
+                    time.sleep(0.1)
+
+                    # Re-detect after turn
+                    color, depth_cm, x_offset = self._fast_detect()
+                    if depth_cm is None:
+                        # Lost can during centering - it's in the claw zone!
+                        self.log(f"    Can disappeared during centering - IN BLIND ZONE")
+                        return True, last_color, last_depth_cm
+
+                    last_color = color
+                    last_depth_cm = depth_cm
+
+                # Now we're centered - proceed to blind drive
+                self.log(f"  CENTERED ({x_offset:+d}px) - BLIND DRIVE")
                 return True, color, depth_cm
 
             # Visual steering: NEGATIVE sign (if can is right, x_offset > 0, steer right = slow right wheel)
@@ -682,7 +698,7 @@ class TournamentExploration:
         return False, None, 0
 
     def _blind_grab(self):
-        """Drive forward blind and close claw."""
+        """Drive forward blind, close claw, lift 2cm, and back up 12"."""
         self.log(f"Blind drive {BLIND_DRIVE_INCHES:.2f}\" and grab...")
 
         # Reset encoders for accurate blind drive
@@ -690,8 +706,11 @@ class TournamentExploration:
         self.motor._raven.set_motor_encoder(self.motor._L, 0)
         self.motor._raven.set_motor_encoder(self.motor._R, 0)
 
+        # Step 1: Blind drive forward
         self.motor.move(BLIND_DRIVE_INCHES)
         time.sleep(0.1)
+
+        # Step 2: Close claw
         self.claw.close()
         time.sleep(0.3)
 
@@ -701,6 +720,17 @@ class TournamentExploration:
             self.log(f"Claw closed at position {claw_pos} - likely grabbed!")
         else:
             self.log(f"Claw position {claw_pos} - may have missed")
+
+        # Step 3: Lift 2cm to clear the ground
+        self.log("Lifting 2cm...")
+        self.motor.lift_cm(2.0)
+        time.sleep(0.2)
+
+        # Step 4: Back up 12 inches
+        self.log("Backing up 12\"...")
+        self.motor.move(-12.0)
+        self._update_pos(-12.0)
+        self.log("Grab sequence complete")
 
     def _check_blue_safe(self):
         """Check if blue boundary is at safe distance. Returns (is_safe, nearest_depth_m)."""
