@@ -913,18 +913,25 @@ class FinalAutonomous:
 
             # Check if zone found in survey
             if survey_data['all_zones']:
-                # Look for matching color zone
+                # First try: matching color zone
                 matching_zones = [z for z in survey_data['all_zones'] if z['color'] == color]
                 if matching_zones:
                     zone = min(matching_zones, key=lambda z: z['depth_cm'])
                     self.log(f"ZONE FALLBACK: Found {color}_zone @ {zone['depth_cm']:.0f}cm!", level="ZONE")
-
-                    # Turn toward it
                     zone_det = self._turn_to_target(survey_data, target_type='zone', target_color=color)
                     if zone_det:
                         return self._approach_zone(zone_det, color)
 
-            # Zone not found - move forward a bit and try again
+                # Fallback: ANY zone (partial points!)
+                self.log(f"ZONE FALLBACK: No {color}_zone - trying ANY zone!", level="WARN")
+                any_zone = min(survey_data['all_zones'], key=lambda z: z['depth_cm'])
+                fallback_color = any_zone['color']
+                self.log(f"ZONE FALLBACK: Found {fallback_color}_zone @ {any_zone['depth_cm']:.0f}cm", level="ZONE")
+                zone_det = self._turn_to_target(survey_data, target_type='zone', target_color=fallback_color)
+                if zone_det:
+                    return self._approach_zone(zone_det, fallback_color)
+
+            # No zones at all - move forward a bit and try again
             if total_traveled + forward_step_inches <= max_distance_inches:
                 self.log(f"ZONE FALLBACK: Moving forward {forward_step_inches}in...", level="ZONE")
                 try:
@@ -1042,15 +1049,30 @@ class FinalAutonomous:
             forward_distance = SEARCH_FORWARD_INCHES_SUBSEQUENT
 
         if run_number == 1:
-            # First run: Fast burst forward
-            self.log(f"SEARCH: Fast burst {FAST_START_INCHES}in...", level="SEARCH")
-            self._reset_encoders("FAST_START")
-            try:
-                self.motor.move(FAST_START_INCHES)
-            except Exception as e:
-                self.log(f"SEARCH: Fast burst error: {e}", level="ERROR")
-            self._log_encoders("FAST_END")
-            time.sleep(0.2)
+            # First run: Fast burst forward (with blue safety check)
+            self.log("SEARCH: Checking for obstacles before fast burst...", level="SEARCH")
+            img, dets, blues = self.frame()
+
+            # Check if blue boundary is too close
+            burst_safe = True
+            if blues:
+                for b in blues:
+                    if b.depth_m > 0 and b.depth_m < (FAST_START_INCHES / 39.37 + 0.1):  # +0.1m margin
+                        self.log(f"SEARCH: Blue boundary at {b.depth_m*100:.0f}cm - skipping fast burst!", level="WARN")
+                        burst_safe = False
+                        break
+
+            if burst_safe:
+                self.log(f"SEARCH: Fast burst {FAST_START_INCHES}in...", level="SEARCH")
+                self._reset_encoders("FAST_START")
+                try:
+                    self.motor.move(FAST_START_INCHES)
+                except Exception as e:
+                    self.log(f"SEARCH: Fast burst error: {e}", level="ERROR")
+                self._log_encoders("FAST_END")
+                time.sleep(0.2)
+            else:
+                self.log("SEARCH: Skipped fast burst due to obstacle", level="SEARCH")
 
         # Search strategy:
         # 1. Survey left/right (no forward movement)
@@ -1288,18 +1310,30 @@ class FinalAutonomous:
         self.log("ZONE: Surveying for zone...", level="ZONE")
         survey_data = self._survey(forward_inches=0)
 
-        # Check if zone found
-        if survey_data['nearest_zone']:
-            zone = survey_data['nearest_zone']
-            if zone['color'] == color:
+        # Check if matching color zone found
+        if survey_data['all_zones']:
+            # First try: matching color zone
+            matching_zones = [z for z in survey_data['all_zones'] if z['color'] == color]
+            if matching_zones:
+                zone = min(matching_zones, key=lambda z: z['depth_cm'])
                 self.log(f"ZONE: Found {color}_zone @ {zone['depth_cm']:.0f}cm!", level="ZONE")
                 zone_det = self._turn_to_target(survey_data, target_type='zone', target_color=color)
                 if zone_det:
-                    self.log("ZONE: Approaching zone...", level="ZONE")
+                    self.log("ZONE: Approaching matching zone...", level="ZONE")
                     return self._approach_zone(zone_det, color)
 
-        # Zone not found in survey - use _navigate_to_zone fallback
-        self.log("ZONE: Not found in survey, searching...", level="ZONE")
+            # Fallback: ANY zone (partial points better than no points!)
+            self.log(f"ZONE: No {color}_zone found - trying ANY zone for partial points!", level="WARN")
+            any_zone = min(survey_data['all_zones'], key=lambda z: z['depth_cm'])
+            fallback_color = any_zone['color']
+            self.log(f"ZONE: Found {fallback_color}_zone @ {any_zone['depth_cm']:.0f}cm", level="ZONE")
+            zone_det = self._turn_to_target(survey_data, target_type='zone', target_color=fallback_color)
+            if zone_det:
+                self.log(f"ZONE: Approaching {fallback_color}_zone (wrong color, but partial points)...", level="ZONE")
+                return self._approach_zone(zone_det, fallback_color)
+
+        # No zones found at all - use _navigate_to_zone fallback
+        self.log("ZONE: No zones in survey, searching...", level="ZONE")
         return self._navigate_to_zone()
 
     def _phase_deposit(self):
