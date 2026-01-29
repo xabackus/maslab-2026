@@ -648,12 +648,14 @@ class TournamentExploration:
             if depth_cm is None:
                 lost_frames += 1
 
-                # If we were close when we lost it, it's in the blind spot!
-                if last_depth_cm <= 50:
+                # If we were close when we lost it, it's ACTUALLY in the blind spot!
+                # Only trigger blind drive if we were at the REAL blind spot threshold (35cm)
+                if last_depth_cm <= BLIND_SPOT_DEPTH_CM:
                     self.motor.stop()
                     self.log(f"  Can disappeared at {last_depth_cm:.0f}cm - IN BLIND SPOT")
                     return True, last_color, last_depth_cm
 
+                # Lost at >35cm - try to re-acquire, don't assume blind spot
                 if lost_frames >= max_lost:
                     self.motor.stop()
                     self.log(f"  Can lost after {max_lost} frames - aborting")
@@ -857,18 +859,33 @@ class TournamentExploration:
             # If no target zones, fall back to any zone on our side
 
         best = min(zones, key=lambda d: d.depth_m)  # Closest zone
-        depth_cm = best.depth_m * 100
+
+        # FOR ZONES: Sample depth at BOTTOM of bbox (nearest edge to robot)
+        # instead of center, since zones are large floor rectangles
+        bx, by, bw, bh = best.bbox
+        bottom_y = by + bh - 5  # Bottom of bbox, slightly inset
+        bottom_x = bx + bw // 2  # Center horizontally
+        depth_at_bottom = self.cam.get_depth(bottom_x, bottom_y)
+
+        # Use bottom depth if valid, otherwise fall back to center depth
+        if depth_at_bottom > 0:
+            depth_cm = depth_at_bottom * 100
+        else:
+            depth_cm = best.depth_m * 100  # Fallback to center
+
         x_offset = best.center[0] - FRAME_WIDTH // 2
         color = best.class_name.replace('_zone', '')
 
         # Display
         disp = self.yolo.draw(img.copy())
-        label = f"ZONE {color.upper()} {depth_cm:.0f}cm x={x_offset:+d}"
+        label = f"ZONE {color.upper()} {depth_cm:.0f}cm (edge) x={x_offset:+d}"
         cv2.putText(disp, label, (10, 30),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
         if target_color:
             cv2.putText(disp, f"TARGET: {target_color.upper()} zone", (10, 60),
                        cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 200, 0), 2)
+        # Draw marker at bottom sampling point
+        cv2.circle(disp, (int(bottom_x), int(bottom_y)), 5, (0, 255, 255), -1)
         cv2.imshow('Camera', disp)
         cv2.waitKey(1)
 
@@ -887,8 +904,9 @@ class TournamentExploration:
 
         Returns (success, color) when at zone.
         """
-        # Zone approach parameters (from final_test.py)
-        TARGET_DISTANCE_CM = 25  # Stop when ~10 inches (25cm) from zone edge
+        # Zone approach parameters
+        # Now measuring to EDGE of zone (bottom of bbox), not center
+        TARGET_DISTANCE_CM = 20  # Stop when ~8 inches (20cm) from zone edge
         STEERING_KP = 0.10
         MAX_STEERING = 8
         CENTER_TOLERANCE = 40
