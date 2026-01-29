@@ -88,7 +88,7 @@ HSV_BLUE = {
 }
 BLUE_MIN_AREA = _log.get('BLUE_MIN_AREA', 300)
 BLUE_MIN_ELONGATION = _log.get('BLUE_MIN_ELONGATION', 3.0)
-BLUE_SAFETY_DISTANCE_M = _log.get('BLUE_SAFETY_DISTANCE_M', 0.2)
+BLUE_SAFETY_DISTANCE_M = _log.get('BLUE_SAFETY_DISTANCE_M', 0.3)
 BLUE_CROSSING_MARGIN_INCHES = _log.get('BLUE_CROSSING_MARGIN_INCHES', 12.0)
 
 # =============================================================================
@@ -140,8 +140,10 @@ LOST_CAN_BLIND_DRIVE_INCHES = _log.get('LOST_CAN_BLIND_DRIVE_INCHES', 7.48)  # P
 # =============================================================================
 FAST_START_INCHES = _log.get('FAST_START_INCHES', 30)  # Initial forward burst
 SEARCH_FORWARD_INCHES = _log.get('SEARCH_FORWARD_INCHES', 15.0)  # Move forward if no can
+SEARCH_FORWARD_INCHES_SUBSEQUENT = _log.get('SEARCH_FORWARD_INCHES_SUBSEQUENT', 6.0)  # Smaller for run 2+
 SURVEY_ANGLE_DEG = _log.get('SURVEY_ANGLE_DEG', 15)  # Survey turn angle
 MAX_CANS_TO_COLLECT = _log.get('MAX_CANS_TO_COLLECT', 3)  # Max cans before deposit
+SEARCH_TIMEOUT_SEC = _log.get('SEARCH_TIMEOUT_SEC', 30)  # Give up searching after this
 
 # =============================================================================
 # BACKUP DISTANCES
