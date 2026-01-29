@@ -42,8 +42,8 @@ from motor import Motor
 STEP_DIST = 30            # Distance per step: 2ft 6in
 NUM_STEPS = 3             # Number of forward steps
 RETURN_DIST = 90          # Return distance: 7ft 6in
-SCAN_PAUSE = 0.05         # Pause time for snapshot (reduced for speed)
-TURN_SETTLE = 0.03        # Settle time after turn (reduced for speed)
+SCAN_PAUSE = 0.0          # No pause - camera is always ready
+TURN_SETTLE = 0.0         # No pause - motors stop before returning
 
 # =============================================================================
 # GAME PHASE CONSTANTS
@@ -205,81 +205,68 @@ class TournamentExploration:
     # =========================================================================
     def _detect_objects(self, show_feed=True):
         """
-        Take multiple frames and return detected cans and zones.
+        Single frame detection - camera runs continuously, no need for multiple frames.
         Returns: (cans, zones) where each is list of dicts with color, depth, x_offset
         """
         cans = []
         zones = []
 
-        # Take 3 frames for stability
-        for _ in range(3):
-            img, depth_frame = self.cam.get_frames()
-            if img is None:
+        img, depth_frame = self.cam.get_frames()
+        if img is None:
+            return cans, zones
+
+        dets = self.yolo.detect(img, self.cam.get_depth_at_box)
+
+        # Show real-time YOLO + LIDAR feed
+        if show_feed:
+            disp = self.yolo.draw(img.copy())
+
+            # Draw depth info for each detection (LIDAR-style)
+            for d in dets:
+                if d.depth_m > 0:
+                    depth_cm = d.depth_m * 100
+                    horiz_cm = depth_cm * math.cos(math.radians(ANGLE))
+                    depth_in = horiz_cm / 2.54
+                    cx, cy = d.center
+                    label = f"{depth_in:.0f}in ({depth_cm:.0f}cm)"
+                    cv2.putText(disp, label, (cx - 40, cy - 10),
+                               cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 0), 2)
+
+            # Add position/heading overlay
+            h = self._get_heading()
+            cv2.putText(disp, f"Pos: ({self.pos_x:.0f}\", {self.pos_y:.0f}\") H: {h:.0f}deg",
+                       (10, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
+
+            cv2.imshow('Camera', disp)
+            cv2.waitKey(1)
+
+        for d in dets:
+            if d.depth_m <= 0:
                 continue
 
-            dets = self.yolo.detect(img, self.cam.get_depth_at_box)
+            # Calculate horizontal distance
+            depth_cm = d.depth_m * 100
+            horiz_cm = depth_cm * math.cos(math.radians(ANGLE))
+            depth_in = horiz_cm / 2.54
 
-            # Show real-time YOLO + LIDAR feed
-            if show_feed:
-                disp = self.yolo.draw(img.copy())
+            # X offset from center
+            x_off = d.center[0] - FRAME_WIDTH // 2
+            # Convert to angle (~30° FOV per side)
+            angle_off = (x_off / (FRAME_WIDTH / 2)) * 30
 
-                # Draw depth info for each detection (LIDAR-style)
-                for d in dets:
-                    if d.depth_m > 0:
-                        depth_cm = d.depth_m * 100
-                        horiz_cm = depth_cm * math.cos(math.radians(ANGLE))
-                        depth_in = horiz_cm / 2.54
-                        # Draw depth text near detection
-                        cx, cy = d.center
-                        label = f"{depth_in:.0f}in ({depth_cm:.0f}cm)"
-                        cv2.putText(disp, label, (cx - 40, cy - 10),
-                                   cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 0), 2)
+            obj = {
+                'color': d.class_name.replace('_can', '').replace('_zone', ''),
+                'depth_in': depth_in,
+                'depth_cm': depth_cm,
+                'x_offset': x_off,
+                'angle_offset': angle_off,
+                'confidence': d.confidence,
+            }
 
-                # Add position/heading overlay
-                h = self._get_heading()
-                cv2.putText(disp, f"Pos: ({self.pos_x:.0f}\", {self.pos_y:.0f}\") H: {h:.0f}deg",
-                           (10, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
-
-                # Show depth at center of frame (like LIDAR forward distance)
-                center_depth = self.cam.get_depth(FRAME_WIDTH // 2, FRAME_HEIGHT // 2)
-                if center_depth > 0:
-                    cd_cm = center_depth * 100
-                    cd_in = cd_cm * math.cos(math.radians(ANGLE)) / 2.54
-                    cv2.putText(disp, f"Center: {cd_in:.0f}in", (10, 50),
-                               cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
-
-                cv2.imshow('Camera', disp)
-                cv2.waitKey(1)
-
-            for d in dets:
-                if d.depth_m <= 0:
-                    continue
-
-                # Calculate horizontal distance
-                depth_cm = d.depth_m * 100
-                horiz_cm = depth_cm * math.cos(math.radians(ANGLE))
-                depth_in = horiz_cm / 2.54
-
-                # X offset from center
-                x_off = d.center[0] - FRAME_WIDTH // 2
-                # Convert to angle (~30° FOV per side)
-                angle_off = (x_off / (FRAME_WIDTH / 2)) * 30
-
-                obj = {
-                    'color': d.class_name.replace('_can', '').replace('_zone', ''),
-                    'depth_in': depth_in,
-                    'depth_cm': depth_cm,
-                    'x_offset': x_off,
-                    'angle_offset': angle_off,
-                    'confidence': d.confidence,
-                }
-
-                if d.is_can:
-                    cans.append(obj)
-                elif d.is_zone:
-                    zones.append(obj)
-
-            time.sleep(0.05)
+            if d.is_can:
+                cans.append(obj)
+            elif d.is_zone:
+                zones.append(obj)
 
         return cans, zones
 
@@ -354,7 +341,7 @@ class TournamentExploration:
         if self.abort:
             return
         self.log(f"  📷 SNAPSHOT: {label}")
-        time.sleep(SCAN_PAUSE)
+        # No pause needed - camera runs continuously
         cans, zones = self._detect_objects()
 
         current_h = self._get_heading()
@@ -925,6 +912,77 @@ class TournamentExploration:
 
         return color, depth_cm, x_offset
 
+    def _fast_detect_zone_strict(self, target_color):
+        """
+        Strict zone detection - ONLY returns the target color zone.
+        No fallback to other colors. Use when we KNOW the target zone exists.
+
+        Returns (color, depth_cm, x_offset) or (None, None, None).
+        """
+        img, depth_frame = self.cam.get_frames()
+        if img is None:
+            return None, None, None
+
+        dets = self.yolo.detect(img, self.cam.get_depth_at_box)
+
+        # Find ONLY target color zones on our side
+        zones = []
+        current_heading = self._get_heading()
+        for d in dets:
+            if not d.is_zone or d.depth_m <= 0:
+                continue
+
+            # Must be target color
+            if d.class_name.replace('_zone', '') != target_color:
+                continue
+
+            # Check if on our side
+            depth_cm = d.depth_m * 100
+            horiz_cm = depth_cm * math.cos(math.radians(ANGLE))
+            depth_in = horiz_cm / 2.54
+            x_off = d.center[0] - FRAME_WIDTH // 2
+            angle_off = (x_off / (FRAME_WIDTH / 2)) * 30
+            world_angle = self._normalize(current_heading + angle_off)
+            h_rad = math.radians(world_angle)
+            zone_x = self.pos_x + depth_in * math.sin(h_rad)
+            zone_y = self.pos_y + depth_in * math.cos(h_rad)
+
+            dist_from_origin = math.sqrt(zone_x**2 + zone_y**2)
+            if zone_y > OUR_HALF_MAX_Y or dist_from_origin > OUR_HALF_MAX_DIST:
+                continue  # Enemy zone
+
+            zones.append(d)
+
+        if not zones:
+            return None, None, None
+
+        best = min(zones, key=lambda d: d.depth_m)
+
+        # Sample depth at bottom of bbox
+        bx, by, bw, bh = best.bbox
+        bottom_y = by + bh - 5
+        bottom_x = bx + bw // 2
+        depth_at_bottom = self.cam.get_depth(bottom_x, bottom_y)
+
+        if depth_at_bottom > 0:
+            depth_cm = depth_at_bottom * 100
+        else:
+            depth_cm = best.depth_m * 100
+
+        x_offset = best.center[0] - FRAME_WIDTH // 2
+        color = best.class_name.replace('_zone', '')
+
+        # Display
+        disp = self.yolo.draw(img.copy())
+        label = f"ZONE {color.upper()} {depth_cm:.0f}cm (STRICT)"
+        cv2.putText(disp, label, (10, 30),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
+        cv2.circle(disp, (int(bottom_x), int(bottom_y)), 5, (0, 255, 255), -1)
+        cv2.imshow('Camera', disp)
+        cv2.waitKey(1)
+
+        return color, depth_cm, x_offset
+
     def _visual_approach_zone(self, target_color=None):
         """
         Approach a zone using visual feedback, then BLIND DRIVE to finish.
@@ -1208,13 +1266,11 @@ class TournamentExploration:
             if not is_safe:
                 self.log(f"  Blue line at {blue_dist*100:.0f}cm - turning away")
                 self.motor.turn(90)  # Turn away from blue
-                time.sleep(0.1)
                 continue
 
             # Survey left
             self.log(f"  Surveying left ({SEARCH_SURVEY_ANGLE}°)...")
             self.motor.turn(-SEARCH_SURVEY_ANGLE)
-            time.sleep(0.1)
             color, depth_cm, x_offset = self._fast_detect()
             if depth_cm is not None:
                 self.log(f"  Found {color} can at {depth_cm:.0f}cm!")
@@ -1223,7 +1279,6 @@ class TournamentExploration:
             # Survey right (2x angle to go from left to right)
             self.log(f"  Surveying right ({SEARCH_SURVEY_ANGLE}°)...")
             self.motor.turn(SEARCH_SURVEY_ANGLE * 2)
-            time.sleep(0.1)
             color, depth_cm, x_offset = self._fast_detect()
             if depth_cm is not None:
                 self.log(f"  Found {color} can at {depth_cm:.0f}cm!")
@@ -1231,14 +1286,12 @@ class TournamentExploration:
 
             # Return to forward
             self.motor.turn(-SEARCH_SURVEY_ANGLE)
-            time.sleep(0.1)
 
             # Check blue again before driving forward
             is_safe, blue_dist = self._check_blue_safe()
             if not is_safe:
                 self.log(f"  Blue line ahead at {blue_dist*100:.0f}cm - turning")
                 self.motor.turn(60)
-                time.sleep(0.1)
                 continue
 
             # Drive forward a bit
@@ -1255,16 +1308,22 @@ class TournamentExploration:
         # This line is unreachable now (loop runs forever until break/return)
         return None, None, None
 
-    def _search_for_zone(self, target_color):
+    def _search_for_zone(self, target_color, strict=False):
         """
         Search for a zone by surveying ±30°.
 
-        Survey pattern: center → right 30° → left 60° (to -30°) → right 30° (back to center)
-        If zone found, robot stays pointing at it (doesn't return to center).
+        Args:
+            target_color: The zone color we want
+            strict: If True, ONLY accept target_color zone (use when we know it exists)
+                   If False, accept any zone as fallback
+
+        Survey pattern: center → right 30° → left 60° (to -30°)
+        If zone found, robot stays pointing at it.
 
         Returns True if zone found and robot is facing it, False otherwise.
         """
-        self.log(f"Searching for {target_color.upper()} zone...")
+        mode = "STRICT" if strict else "any"
+        self.log(f"Searching for {target_color.upper()} zone ({mode} mode)...")
 
         # Track cumulative angle so we know where we are
         current_angle = 0
@@ -1280,18 +1339,20 @@ class TournamentExploration:
             if turn_amount != 0:
                 self.motor.turn(turn_amount)
                 current_angle += turn_amount
-                time.sleep(0.15)
 
-            color, depth_cm, x_offset = self._fast_detect_zone(target_color)
+            # In strict mode, only detect the target color
+            if strict:
+                color, depth_cm, x_offset = self._fast_detect_zone_strict(target_color)
+            else:
+                color, depth_cm, x_offset = self._fast_detect_zone(target_color)
+
             if depth_cm is not None:
                 self.log(f"  Found {color.upper()} zone at {depth_cm:.0f}cm ({direction})!")
-                # Robot is now facing the zone - don't turn back!
                 return True
 
         # No zone found - return to center before giving up
         if current_angle != 0:
             self.motor.turn(-current_angle)
-            time.sleep(0.1)
 
         self.log("  No zone found in survey")
         return False
@@ -1323,7 +1384,6 @@ class TournamentExploration:
 
         # Open claw to start
         self.claw.open()
-        time.sleep(0.2)
 
         cans_deposited = 0
 
@@ -1417,38 +1477,46 @@ class TournamentExploration:
             self._remove_can_from_map(grabbed_color)
 
             # =====================================================
-            # STEP 3: FIND TARGET ZONE (simplified - like final_test.py)
+            # STEP 3: FIND TARGET ZONE
             # =====================================================
-            # Key insight: After grabbing a can, zones are BEHIND us
-            # (we drove TOWARD the can, AWAY from zones)
-            # So: 180° turn, then visually search for zone
+            # Strategy:
+            # 1. If we know where the matching zone is (from exploration), turn toward it
+            # 2. Otherwise, turn 180° and search visually
             # =====================================================
             self.log("--- STEP 3: Finding zone ---")
 
-            # Turn 180° - zones are behind us after grabbing
-            self.log("  Turning 180° to face zone direction...")
-            self.motor.turn(180)
-            time.sleep(0.3)
+            # Check if we have the matching color zone from exploration
+            if grabbed_color in self.zones_found:
+                # We KNOW where the matching zone is - turn toward it!
+                zone_data = self.zones_found[grabbed_color]
+                turn_angle = self._angle_to_target(zone_data['world_x'], zone_data['world_y'])
+                self.log(f"  {grabbed_color.upper()} zone known at ({zone_data['world_x']:.0f}\", {zone_data['world_y']:.0f}\")")
+                self.log(f"  Turning {turn_angle:.0f}° toward {grabbed_color} zone...")
+                self.motor.turn(turn_angle)
+            else:
+                # Don't know where matching zone is - turn 180° and search
+                self.log(f"  No {grabbed_color} zone in map - turning 180° to search...")
+                self.motor.turn(180)
 
-            # Survey for zone (prefer matching color, accept any)
-            zone_found = self._search_for_zone(grabbed_color)
+            # Survey for zone - ONLY accept matching color if we know it exists
+            matching_zone_exists = grabbed_color in self.zones_found
+            zone_found = self._search_for_zone(grabbed_color, strict=matching_zone_exists)
 
-            # If not found, move forward and try again (up to 32")
+            # If not found, move forward and try again (up to 24")
             if not zone_found:
                 self.log("  No zone visible - searching forward...")
-                for search_step in range(4):  # Max 4 x 8" = 32"
+                for search_step in range(3):  # Max 3 x 8" = 24"
                     # Check blue safety before moving
                     is_safe, blue_dist = self._check_blue_safe()
                     if not is_safe:
                         self.log(f"  Blue line at {blue_dist*100:.0f}cm - stopping search")
                         break
 
-                    self.log(f"  Moving forward 8\" (step {search_step + 1}/4)...")
+                    self.log(f"  Moving forward 8\" (step {search_step + 1}/3)...")
                     self.motor.move(8)
                     self._update_pos(8)
-                    time.sleep(0.2)
 
-                    zone_found = self._search_for_zone(grabbed_color)
+                    zone_found = self._search_for_zone(grabbed_color, strict=matching_zone_exists)
                     if zone_found:
                         break
 
@@ -1456,7 +1524,6 @@ class TournamentExploration:
                 # No zone found after searching - just release here
                 self.log("  No zone found after search - releasing can here")
                 self.claw.open()
-                time.sleep(0.2)
                 self.motor.move(-6)  # Back up
                 self._update_pos(-6)
                 cans_deposited += 1
@@ -1470,7 +1537,6 @@ class TournamentExploration:
             if not zone_success:
                 self.log("  Zone approach failed - releasing here")
                 self.claw.open()
-                time.sleep(0.2)
                 self.motor.move(-6)
                 self._update_pos(-6)
                 cans_deposited += 1
