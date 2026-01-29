@@ -50,7 +50,7 @@ TURN_SETTLE = 0.0         # No pause - motors stop before returning
 # GAME PHASE CONSTANTS
 # =============================================================================
 EXIT_BOX_DIST = 12        # Drive 1 foot to exit starting box
-BLIND_DRIVE_INCHES = 6.3  # Reduced by ~1.2" (3cm less aggressive)
+BLIND_DRIVE_INCHES = 5.1  # Reduced by ~2.4" (6cm less aggressive)
 BLIND_CENTER_TOLERANCE = 40  # Must be within 40px of center before blind drive
 
 # =============================================================================
@@ -838,8 +838,8 @@ class TournamentExploration:
             # Convert depth to horizontal distance
             horiz_cm = last_depth_cm * math.cos(math.radians(ANGLE))
             horiz_in = horiz_cm / 2.54
-            # Subtract camera-to-front offset (reduced by ~1.2" / 3cm)
-            drive_dist = horiz_in - 1.3 - 0.2  # Was +1.0, now -0.2 (3cm less aggressive)
+            # Subtract camera-to-front offset (reduced by ~2.4" / 6cm total)
+            drive_dist = horiz_in - 1.3 - 1.4  # Was +1.0, now -1.4 (6cm less aggressive)
             drive_dist = max(3.0, min(12.0, drive_dist))  # Clamp to reasonable range
         else:
             drive_dist = BLIND_DRIVE_INCHES
