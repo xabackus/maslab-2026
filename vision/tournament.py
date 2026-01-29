@@ -29,7 +29,7 @@ import cv2
 import time
 import math
 import numpy as np
-from config import FRAME_WIDTH, ANGLE
+from config import FRAME_WIDTH, FRAME_HEIGHT, ANGLE
 from depth import RealSenseCamera
 from yolo import YOLODetector
 from motor import Motor
