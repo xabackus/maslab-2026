@@ -1551,11 +1551,6 @@ class TournamentExploration:
             else:
                 self.log(f"  No {grabbed_color} zone in map - will search visually")
 
-            # Move forward a bit before visual search (helps camera see zone)
-            self.log("  Moving 3\" forward before visual search...")
-            self.motor.move(3)
-            self._update_pos(3)
-
             # Survey for zone - ONLY accept matching color if we know it exists
             matching_zone_exists = grabbed_color in self.zones_found
             zone_found = self._search_for_zone(grabbed_color, strict=matching_zone_exists)
