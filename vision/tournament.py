@@ -435,16 +435,8 @@ class TournamentExploration:
             self._snapshot(f"right ({dist_in}\")")
             if self.abort: return
 
-            # At last stop: turn directly to face origin (saves a turn!)
-            # After scanning right, we're at +scan_angle from forward
-            # To face origin (180° from forward), turn (180 - scan_angle) more
-            if is_last_stop:
-                turn_to_origin = 180 - scan_angle  # 180 - 60 = 120°
-                self.log(f"  Turning {turn_to_origin}° to face origin (optimized)...")
-                self.motor.turn(turn_to_origin)
-                time.sleep(TURN_SETTLE)
-            else:
-                # Return to forward
+            # Return to forward (skip at last stop - user carries robot back)
+            if not is_last_stop:
                 self.log(f"  Returning to forward...")
                 self.motor.turn(-scan_angle)
                 time.sleep(TURN_SETTLE)
