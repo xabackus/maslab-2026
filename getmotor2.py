@@ -5,16 +5,16 @@ from adafruit_motorkit import MotorKit
 from raven import Raven
 
 # --- CONFIGURATION ---
-# Which Raven Port is providing the 12V Power?
 POWER_SUPPLY_PORT = Raven.MotorChannel.CH5 
-
-# Which Adafruit Port is the Stepper plugged into?
-# If wired to M1/M2 blocks -> use kit.stepper1
-# If wired to M3/M4 blocks -> use kit.stepper2
 USE_STEPPER_2 = True 
 
+# CONTROL SPEED HERE
+# 0.01 = Fast
+# 0.05 = Slow
+# 0.10 = Very Slow
+STEP_DELAY = 0.05  
+
 def main():
-    # 1. Initialize the Hardware
     print("Initializing Raven (Power Supply)...")
     try:
         raven_board = Raven()
@@ -27,7 +27,6 @@ def main():
         kit = MotorKit(i2c=board.I2C())
     except Exception as e:
         print("Error finding Adafruit HAT. Is I2C enabled? (sudo raspi-config)")
-        # We must shut down Raven if HAT fails, otherwise M5 stays live!
         raven_board.set_motor_speed_factor(POWER_SUPPLY_PORT, 0)
         return
 
@@ -36,25 +35,30 @@ def main():
         print("Step 1: Raven activating 12V Power on CH5...")
         raven_board.set_motor_mode(POWER_SUPPLY_PORT, Raven.MotorMode.DIRECT)
         raven_board.set_motor_torque_factor(POWER_SUPPLY_PORT, 100)
-        # Power ON (100% Speed = Constant 12V)
         raven_board.set_motor_speed_factor(POWER_SUPPLY_PORT, 100, reverse=False)
         
-        # Give the HAT a moment to wake up after receiving power
         time.sleep(1.0) 
 
-        # 3. SELECT THE STEPPER
-        active_stepper = kit.stepper1
+        # 3. SELECT THE STEPPER (Logic fixed to use config variable)
+        if USE_STEPPER_2:
+            print("Selected: Stepper 2")
+            active_stepper = kit.stepper2
+        else:
+            print("Selected: Stepper 1")
+            active_stepper = kit.stepper1
 
         # 4. MOVE THE MOTOR
-        print("Step 2: Moving Stepper Forward (500 steps)...")
+        print(f"Step 2: Moving Forward (500 steps) at {STEP_DELAY}s delay...")
         for i in range(500):
             active_stepper.onestep(direction=stepper.FORWARD, style=stepper.SINGLE)
-            time.sleep(0.01) # Speed control (smaller = faster)
+            # CHANGED: Using the variable defined at the top
+            time.sleep(STEP_DELAY) 
 
-        print("Step 3: Moving Stepper Backward (500 steps, Double Torque)...")
+        print(f"Step 3: Moving Backward (500 steps) at {STEP_DELAY}s delay...")
         for i in range(500):
             active_stepper.onestep(direction=stepper.BACKWARD, style=stepper.DOUBLE)
-            time.sleep(0.01)
+            # CHANGED: Using the variable defined at the top
+            time.sleep(STEP_DELAY)
 
         print("Step 4: Holding position for 5 seconds...")
         time.sleep(5)
@@ -66,14 +70,11 @@ def main():
         print(f"\nAn error occurred: {e}")
 
     finally:
-        # --- SAFETY SHUTDOWN (CRITICAL) ---
-        # This block runs no matter what (even if code crashes).
-        # We must cut power to M5 so the HAT doesn't drain the battery.
+        # --- SAFETY SHUTDOWN ---
         print("SHUTDOWN: Cutting power to Adafruit HAT...")
         raven_board.set_motor_speed_factor(POWER_SUPPLY_PORT, 0)
         raven_board.set_motor_mode(POWER_SUPPLY_PORT, Raven.MotorMode.DISABLE)
         
-        # Release the stepper (stop energizing coils)
         if 'kit' in locals():
             kit.stepper1.release()
             kit.stepper2.release()
