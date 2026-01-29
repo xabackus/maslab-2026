@@ -28,7 +28,9 @@ import cv2
 import time
 import math
 import numpy as np
-from config import FRAME_WIDTH, FRAME_HEIGHT, ANGLE
+from config import (FRAME_WIDTH, FRAME_HEIGHT, ANGLE,
+                    BLIND_SPOT_DEPTH_CM, STEERING_KP, MAX_STEERING,
+                    CENTER_TOLERANCE_PX, DRIVE_SPEED)
 from depth import RealSenseCamera
 from yolo import YOLODetector
 from motor import Motor
@@ -41,6 +43,13 @@ NUM_STEPS = 3             # Number of forward steps
 RETURN_DIST = 90          # Return distance: 7ft 6in
 SCAN_PAUSE = 0.15         # Pause time for snapshot
 TURN_SETTLE = 0.05        # Settle time after turn
+
+# =============================================================================
+# GAME PHASE CONSTANTS
+# =============================================================================
+EXIT_BOX_DIST = 12        # Drive 1 foot to exit starting box
+BLIND_DRIVE_CM = 18       # Drive 18cm when can enters blind spot (35cm depth)
+BLIND_DRIVE_INCHES = BLIND_DRIVE_CM / 2.54  # ~7 inches
 
 from claw import Claw
 
@@ -482,6 +491,195 @@ class TournamentExploration:
         print(f"TOTAL: {total_cans} cans, {len(self.zones_found)} zones")
         print("=" * 60 + "\n")
 
+    # =========================================================================
+    # GAME PHASE
+    # =========================================================================
+    def _find_nearest_can(self):
+        """Find the nearest can from exploration data. Returns (color, can_data) or (None, None)."""
+        nearest = None
+        nearest_dist = float('inf')
+        nearest_color = None
+
+        for color, cans in self.cans_found.items():
+            for c in cans:
+                # Distance from current position
+                dx = c['world_x'] - self.pos_x
+                dy = c['world_y'] - self.pos_y
+                dist = math.sqrt(dx*dx + dy*dy)
+                if dist < nearest_dist:
+                    nearest_dist = dist
+                    nearest = c
+                    nearest_color = color
+
+        if nearest:
+            self.log(f"Nearest can: {nearest_color.upper()} at ({nearest['world_x']:.0f}\", {nearest['world_y']:.0f}\") dist={nearest_dist:.0f}\"")
+        return nearest_color, nearest
+
+    def _get_can_in_view(self):
+        """Check if any can is currently in camera view. Returns (color, detection) or (None, None)."""
+        cans, _ = self._detect_objects(show_feed=True)
+        if cans:
+            # Return the closest/largest can
+            best = max(cans, key=lambda c: c['confidence'])
+            return best['color'], best
+        return None, None
+
+    def _angle_to_target(self, target_x, target_y):
+        """Calculate angle to turn toward a target world position."""
+        dx = target_x - self.pos_x
+        dy = target_y - self.pos_y
+        target_angle = math.degrees(math.atan2(dx, dy))  # 0° = forward (+Y)
+        current_heading = self._get_heading()
+        turn_angle = self._normalize(target_angle - current_heading)
+        return turn_angle
+
+    def _visual_approach(self):
+        """
+        Approach a can using visual feedback.
+        Returns (success, color, final_depth_cm) when can reaches blind spot.
+        """
+        self.log("Starting visual approach...")
+        lost_frames = 0
+        max_lost = 10
+
+        while not self.abort:
+            color, can = self._get_can_in_view()
+
+            if can is None:
+                lost_frames += 1
+                self.log(f"  Lost can ({lost_frames}/{max_lost})")
+                if lost_frames >= max_lost:
+                    self.motor.stop()
+                    self.log("  Can lost - aborting approach")
+                    return False, None, 0
+                time.sleep(0.05)
+                continue
+
+            lost_frames = 0
+            depth_cm = can['depth_cm']
+            x_offset = can['x_offset']
+
+            # Check if in blind spot
+            if depth_cm <= BLIND_SPOT_DEPTH_CM:
+                self.motor.stop()
+                self.log(f"  Can at {depth_cm:.0f}cm - entering blind spot")
+                return True, color, depth_cm
+
+            # Steering correction to center on can
+            steering = x_offset * STEERING_KP
+            steering = max(-MAX_STEERING, min(MAX_STEERING, steering))
+
+            # Speed based on distance
+            if depth_cm > 60:
+                speed = 40
+            elif depth_cm > 40:
+                speed = 30
+            else:
+                speed = 20
+
+            # Drive with steering
+            self.motor.drive_forward_continuous(speed, steering)
+            time.sleep(0.02)
+
+        self.motor.stop()
+        return False, None, 0
+
+    def _blind_grab(self):
+        """Drive forward blind and close claw."""
+        self.log(f"Blind drive {BLIND_DRIVE_INCHES:.1f}\" and grab...")
+        self.motor.move(BLIND_DRIVE_INCHES)
+        time.sleep(0.1)
+        self.claw.close()
+        time.sleep(0.3)
+        self.log("Claw closed!")
+
+    def game_phase(self):
+        """
+        Game phase: grab the nearest can.
+        1. Wait for continue button
+        2. Drive 1ft to exit starting box
+        3. Navigate to nearest can (turn toward it, drive until visual)
+        4. Visual approach until blind spot
+        5. Blind grab
+        6. Report color
+        """
+        self.log("=" * 50)
+        self.log("GAME PHASE - Grab nearest can")
+        self.log("=" * 50)
+
+        # Check if we found any cans
+        total_cans = sum(len(c) for c in self.cans_found.values())
+        if total_cans == 0:
+            self.log("ERROR: No cans found during exploration!")
+            return None
+
+        # Find nearest can
+        target_color, target_can = self._find_nearest_can()
+        if target_can is None:
+            self.log("ERROR: Could not find nearest can!")
+            return None
+
+        # Step 1: Exit starting box
+        self.log(f"--- Exiting starting box ({EXIT_BOX_DIST}\") ---")
+        self.motor.move(EXIT_BOX_DIST)
+        self._update_pos(EXIT_BOX_DIST)
+        self._log_pos("After exit")
+        self._update_map()
+
+        # Step 2: Turn toward target can
+        turn_angle = self._angle_to_target(target_can['world_x'], target_can['world_y'])
+        self.log(f"--- Turning {turn_angle:.0f}° toward {target_color} can ---")
+        if abs(turn_angle) > 5:
+            self.motor.turn(turn_angle)
+            time.sleep(TURN_SETTLE)
+
+        # Step 3: Drive toward can until visual contact or expected distance
+        target_dist = math.sqrt((target_can['world_x'] - self.pos_x)**2 +
+                                (target_can['world_y'] - self.pos_y)**2)
+        # Drive most of the way, leaving room for visual approach
+        drive_dist = max(0, target_dist - 24)  # Stop 24" short to look for can
+
+        if drive_dist > 6:
+            self.log(f"--- Driving {drive_dist:.0f}\" toward can ---")
+            self.motor.move(drive_dist)
+            self._update_pos(drive_dist)
+            self._log_pos("After drive")
+            self._update_map()
+
+        # Step 4: Visual approach
+        self.log("--- Looking for can ---")
+        color, can = self._get_can_in_view()
+
+        if can is None:
+            # Can not visible - try small survey
+            self.log("  Can not in view, surveying...")
+            for angle in [-20, 40, -40]:
+                self.motor.turn(angle)
+                time.sleep(0.2)
+                color, can = self._get_can_in_view()
+                if can:
+                    self.log(f"  Found {color} can!")
+                    break
+            if can is None:
+                self.log("  Could not find can - aborting")
+                return None
+
+        # Step 5: Visual approach until blind spot
+        success, grabbed_color, depth = self._visual_approach()
+        if not success:
+            self.log("Visual approach failed!")
+            return None
+
+        # Step 6: Blind grab
+        self._blind_grab()
+
+        # Report
+        self.log("=" * 50)
+        self.log(f"GRABBED: {grabbed_color.upper()} CAN")
+        self.log("=" * 50)
+
+        return grabbed_color
+
 
 # =============================================================================
 # MAIN
@@ -498,9 +696,10 @@ def main():
         time.sleep(0.1)
 
     print("\n" + "=" * 40)
-    print("TOURNAMENT - EXPLORATION MODE")
+    print("TOURNAMENT MODE")
     print("=" * 40)
     print("[E] - Run exploration")
+    print("[G] - Game phase (grab nearest can)")
     print("[M] - Show learned data")
     print("[T] - Test detection (single frame)")
     print("[ESC] - Abort")
@@ -549,6 +748,13 @@ def main():
             elif key == ord('e'):
                 exp.abort = False
                 exp.explore()
+            elif key == ord('g'):
+                exp.abort = False
+                grabbed = exp.game_phase()
+                if grabbed:
+                    print(f"\n*** SUCCESS: Grabbed {grabbed.upper()} can! ***\n")
+                else:
+                    print("\n*** FAILED to grab can ***\n")
             elif key == ord('m'):
                 exp._print_results()
             elif key == ord('t'):
