@@ -34,7 +34,7 @@ from claw import Claw
 # --- CONFIGURATION ---
 POWER_SUPPLY_PORT = Raven.MotorChannel.CH5
 USE_STEPPER_2 = False
-STEP_DELAY = 0.002
+STEP_DELAY = 0.004
 
 # --- CALIBRATION ---
 TOTAL_TRAVEL_CM = 7.6          # Measured full travel distance
