@@ -675,33 +675,41 @@ class SimpleAutonomous:
         self.log("DEPOSIT: Complete", level="DEPOSIT")
 
     # =========================================================================
-    # PHASE 7: SEARCH
+    # PHASE 7: FAST BURST (called ONCE per run, before priority search)
+    # =========================================================================
+
+    def _fast_burst(self):
+        """Fast burst forward at start of run. Called ONCE before priority search."""
+        img, dets, blues = self.frame()
+        burst_safe = True
+        if blues:
+            for b in blues:
+                if b.depth_m > 0 and b.depth_m < (FAST_START_INCHES / 39.37 + 0.1):
+                    self.log(f"BURST: Blue at {b.depth_m*100:.0f}cm - skip!", level="WARN")
+                    burst_safe = False
+                    break
+
+        if burst_safe:
+            self.log(f"BURST: Fast forward {FAST_START_INCHES}in", level="SEARCH")
+            self._reset_encoders("FAST_START")
+            try:
+                self.motor.move(FAST_START_INCHES)
+            except Exception as e:
+                self.log(f"BURST: Error: {e}", level="ERROR")
+            self._log_encoders("FAST_END")
+            time.sleep(0.2)
+        else:
+            self.log("BURST: Skipped (blue too close)", level="SEARCH")
+
+    # =========================================================================
+    # PHASE 8: SEARCH (survey + forward movements only, no burst)
     # =========================================================================
 
     def _search(self, run_number, target_color=None):
-        """Find a can."""
+        """Find a can. No fast burst here - that's done separately."""
         self.log(f"SEARCH: Run #{run_number}, target={target_color or 'any'}", level="SEARCH")
 
-        if run_number == 1:
-            img, dets, blues = self.frame()
-            burst_safe = True
-            if blues:
-                for b in blues:
-                    if b.depth_m > 0 and b.depth_m < (FAST_START_INCHES / 39.37 + 0.1):
-                        self.log(f"SEARCH: Blue at {b.depth_m*100:.0f}cm - skip burst!", level="WARN")
-                        burst_safe = False
-                        break
-
-            if burst_safe:
-                self.log(f"SEARCH: Fast burst {FAST_START_INCHES}in", level="SEARCH")
-                self._reset_encoders("FAST_START")
-                try:
-                    self.motor.move(FAST_START_INCHES)
-                except Exception as e:
-                    self.log(f"SEARCH: Fast burst error: {e}", level="ERROR")
-                self._log_encoders("FAST_END")
-                time.sleep(0.2)
-
+        # Survey immediately (burst already done before priority loop)
         survey = self._survey(target_color=target_color)
         if survey['best_can']:
             can = self._turn_to_target(survey, target_type='can', target_color=target_color)
@@ -774,7 +782,11 @@ class SimpleAutonomous:
             self.cans_collected = 0
             self.locked_can_color = None
 
-            # SEARCH
+            # FAST BURST - only on run 1, ONCE before any searches
+            if run_number == 1:
+                self._fast_burst()
+
+            # SEARCH (survey + forward only, no burst)
             can = None
             if color_priority:
                 for target in color_priority:
@@ -783,6 +795,7 @@ class SimpleAutonomous:
                     if can:
                         break
                 if can is None:
+                    self.log("No priority color found, trying any...", level="SEARCH")
                     can = self._search(run_number, target_color=None)
             else:
                 can = self._search(run_number, target_color=None)
