@@ -540,26 +540,37 @@ class TournamentExploration:
         """
         self.log("Starting visual approach...")
         lost_frames = 0
-        max_lost = 10
+        max_lost = 5  # Reduced - if we lose it at close range, it's in blind spot
+        last_depth_cm = 999
+        last_color = None
 
         while not self.abort:
             color, can = self._get_can_in_view()
 
             if can is None:
                 lost_frames += 1
-                self.log(f"  Lost can ({lost_frames}/{max_lost})")
+
+                # KEY FIX: If we were close when we lost it, it's in the blind spot!
+                if last_depth_cm <= 50:  # Was within 50cm when lost
+                    self.motor.stop()
+                    self.log(f"  Can disappeared at {last_depth_cm:.0f}cm - IN BLIND SPOT")
+                    return True, last_color, last_depth_cm
+
+                self.log(f"  Lost can ({lost_frames}/{max_lost}) last depth={last_depth_cm:.0f}cm")
                 if lost_frames >= max_lost:
                     self.motor.stop()
                     self.log("  Can lost - aborting approach")
                     return False, None, 0
-                time.sleep(0.05)
+                time.sleep(0.02)
                 continue
 
             lost_frames = 0
             depth_cm = can['depth_cm']
             x_offset = can['x_offset']
+            last_depth_cm = depth_cm
+            last_color = color
 
-            # Check if in blind spot
+            # Check if in blind spot (depth sensor says close enough)
             if depth_cm <= BLIND_SPOT_DEPTH_CM:
                 self.motor.stop()
                 self.log(f"  Can at {depth_cm:.0f}cm - entering blind spot")
@@ -569,13 +580,13 @@ class TournamentExploration:
             steering = x_offset * STEERING_KP
             steering = max(-MAX_STEERING, min(MAX_STEERING, steering))
 
-            # Speed based on distance
+            # Speed based on distance - slower when close for control
             if depth_cm > 60:
-                speed = 40
-            elif depth_cm > 40:
-                speed = 30
+                speed = 35
+            elif depth_cm > 45:
+                speed = 25
             else:
-                speed = 20
+                speed = 18  # Slow when close
 
             # Drive with steering
             self.motor.drive_forward_continuous(speed, steering)
