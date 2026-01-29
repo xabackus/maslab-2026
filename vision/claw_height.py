@@ -70,9 +70,11 @@ def main():
     tty.setcbreak(sys.stdin.fileno())
 
     # 3. POSITION TRACKING
-    current_position = 0
     calibrated = STEPS_PER_CM is not None
     min_steps = int(MIN_MARGIN_CM * STEPS_PER_CM) if calibrated else 0
+    max_steps = int(TOTAL_TRAVEL_CM * STEPS_PER_CM) if calibrated else 0
+    # Start at MAX position - user can go down to find bottom, then press 'h'
+    current_position = max_steps
 
     print("\n--- ELEVATOR + CLAW TEST ---")
     print("ELEVATOR: 'f'=up, 'b'=down, 'd'=STOP")
@@ -83,6 +85,8 @@ def main():
     if calibrated:
         print(f"\nCALIBRATED: {STEPS_PER_CM} steps/cm")
         print(f"SAFETY: Stops {MIN_MARGIN_CM}cm from bottom ({min_steps} steps)")
+        print(f"Position: {current_position} (assumed at top)")
+        print(f">>> Go down to bottom, then press 'h' to set HOME")
     else:
         print(f"\n*** NOT CALIBRATED ***")
         print(f"1. Move to BOTTOM manually")
