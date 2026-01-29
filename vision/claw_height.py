@@ -1,23 +1,6 @@
 """
-Elevator + Claw Test Script
-
-Controls:
-    [F] - Move elevator FORWARD (up) manual
-    [B] - Move elevator BACKWARD (down) manual
-    [D] - STOP elevator movement (while moving)
-
-    PRESETS (calibrated):
-    [2] - Down 2cm    [8] - Up 2cm
-    [3] - Down 3cm    [9] - Up 3cm
-    [7] - Down 7cm    [0] - Up 7cm
-
-    [O] - Open claw
-    [C] - Close claw
-
-    [H] - Set HOME (current position = bottom)
-    [1] - CALIBRATE (go bottom first, then up to top)
-
-    [Q] - Quit
+Elevator + Claw Test Script (STABILIZED)
+Added "Voltage Hold" delays so motors don't jerk when stopping.
 """
 
 import time
@@ -34,14 +17,18 @@ from claw import Claw
 # --- CONFIGURATION ---
 POWER_SUPPLY_PORT = Raven.MotorChannel.CH5
 USE_STEPPER_2 = False
-STEP_DELAY = 0.004
+
+# SPEED SETTINGS
+STEP_DELAY = 0.004      # Moving Speed (Lower = Faster)
+HOLD_DELAY = 0.5        # TIME TO HOLD VOLTAGE after moving (Stabilizes weight)
+CLAW_DELAY = 0.5        # Time to wait for Claw to finish moving
 
 # --- CALIBRATION ---
-TOTAL_TRAVEL_CM = 7.6          # Measured full travel distance
-STEPS_PER_CM = 143.7           # CORRECTED: 186.8 / 1.3 (was overshooting 30%)
+TOTAL_TRAVEL_CM = 7.6          
+STEPS_PER_CM = 143.7           
 
 # --- SAFETY ---
-MIN_MARGIN_CM = 0.5            # Stop this far from bottom
+MIN_MARGIN_CM = 0.5            
 
 # --- KEYBOARD INPUT HELPER ---
 def get_key_non_blocking():
@@ -56,10 +43,13 @@ def main():
         kit = MotorKit(i2c=board.I2C())
         claw = Claw()
 
+        # 1. SETUP POWER
         raven_board.set_motor_mode(POWER_SUPPLY_PORT, Raven.MotorMode.DIRECT)
         raven_board.set_motor_torque_factor(POWER_SUPPLY_PORT, 100)
         raven_board.set_motor_speed_factor(POWER_SUPPLY_PORT, 100)
-        time.sleep(1.0)
+        
+        print("Stabilizing voltage...")
+        time.sleep(1.0) # Wait for power to settle
 
         active_stepper = kit.stepper2 if USE_STEPPER_2 else kit.stepper1
 
@@ -76,20 +66,13 @@ def main():
     max_steps = int(TOTAL_TRAVEL_CM * STEPS_PER_CM) if calibrated else 0
     current_position = max_steps  # Start at top
 
-    print("\n--- ELEVATOR + CLAW TEST ---")
+    print("\n--- ELEVATOR + CLAW TEST (STABILIZED) ---")
     print("MANUAL:   'f'=up, 'b'=down, 'd'=STOP")
     print("DOWN:     '2'=2cm, '3'=3cm, '7'=7cm")
     print("UP:       '8'=2cm, '9'=3cm, '0'=7cm")
     print("          'h'=set HOME, '1'=CALIBRATE")
     print("CLAW:     'o'=open, 'c'=close")
     print("          'q'=quit")
-
-    if calibrated:
-        print(f"\nCALIBRATED: {STEPS_PER_CM} steps/cm")
-        print(f"SAFETY: Stops {MIN_MARGIN_CM}cm from bottom ({min_steps} steps)")
-        print(f">>> Go down to bottom, then press 'h' to set HOME")
-    else:
-        print(f"\n*** NOT CALIBRATED - Press '1' ***")
 
     try:
         while True:
@@ -98,15 +81,17 @@ def main():
             if char == 'q':
                 break
 
-            # --- CLAW ---
+            # --- CLAW (With Delay) ---
             elif char == 'o':
                 print("\n>>> OPENING CLAW...")
                 claw.open()
+                time.sleep(CLAW_DELAY) # Wait for servo to finish
                 print(">>> CLAW OPEN")
 
             elif char == 'c':
                 print("\n>>> CLOSING CLAW...")
                 claw.close()
+                time.sleep(CLAW_DELAY) # Wait for servo to finish
                 print(">>> CLAW CLOSED")
 
             # --- HOME ---
@@ -128,19 +113,13 @@ def main():
             preset_dir = None
 
             # DOWN presets
-            if char == '2':
-                preset_cm, preset_dir = 2, stepper.BACKWARD
-            elif char == '3':
-                preset_cm, preset_dir = 3, stepper.BACKWARD
-            elif char == '7':
-                preset_cm, preset_dir = 7, stepper.BACKWARD
+            if char == '2':   preset_cm, preset_dir = 2, stepper.BACKWARD
+            elif char == '3': preset_cm, preset_dir = 3, stepper.BACKWARD
+            elif char == '7': preset_cm, preset_dir = 7, stepper.BACKWARD
             # UP presets
-            elif char == '8':
-                preset_cm, preset_dir = 2, stepper.FORWARD
-            elif char == '9':
-                preset_cm, preset_dir = 3, stepper.FORWARD
-            elif char == '0':
-                preset_cm, preset_dir = 7, stepper.FORWARD
+            elif char == '8': preset_cm, preset_dir = 2, stepper.FORWARD
+            elif char == '9': preset_cm, preset_dir = 3, stepper.FORWARD
+            elif char == '0': preset_cm, preset_dir = 7, stepper.FORWARD
 
             if preset_cm and calibrated:
                 dir_name = "UP" if preset_dir == stepper.FORWARD else "DOWN"
@@ -151,7 +130,6 @@ def main():
                 hit_limit = False
 
                 while steps_taken < target_steps:
-                    # Safety check (only when going down)
                     if preset_dir == stepper.BACKWARD and current_position <= min_steps:
                         print(f"\n>>> SAFETY LIMIT! ({MIN_MARGIN_CM}cm from bottom)")
                         hit_limit = True
@@ -161,17 +139,15 @@ def main():
                     time.sleep(STEP_DELAY)
                     steps_taken += 1
 
-                    if preset_dir == stepper.FORWARD:
-                        current_position += 1
-                    else:
-                        current_position -= 1
+                    if preset_dir == stepper.FORWARD: current_position += 1
+                    else: current_position -= 1
 
+                # --- VOLTAGE HOLD FIX ---
+                # Hold position for a moment so it doesn't slip
+                time.sleep(HOLD_DELAY) 
                 active_stepper.release()
-                actual_cm = steps_taken / STEPS_PER_CM
-                print(f">>> Done: {steps_taken} steps ({actual_cm:.2f}cm)")
-                print(f"Position: {current_position} steps ({current_position/STEPS_PER_CM:.1f}cm)")
-                if hit_limit:
-                    print("(Hit safety limit)")
+                
+                print(f">>> Done.")
 
             elif preset_cm and not calibrated:
                 print("\n>>> Need to calibrate first! Press '1'")
@@ -191,10 +167,9 @@ def main():
                 hit_limit = False
 
                 while True:
-                    # Safety check (only when going down and calibrated)
                     if calibrated and direction == stepper.BACKWARD:
                         if current_position <= min_steps:
-                            print(f"\n>>> SAFETY LIMIT! ({MIN_MARGIN_CM}cm from bottom)")
+                            print(f"\n>>> SAFETY LIMIT!")
                             hit_limit = True
                             break
 
@@ -202,27 +177,19 @@ def main():
                     time.sleep(STEP_DELAY)
                     steps_taken += 1
 
-                    if direction == stepper.FORWARD:
-                        current_position += 1
-                    else:
-                        current_position -= 1
+                    if direction == stepper.FORWARD: current_position += 1
+                    else: current_position -= 1
 
                     key = get_key_non_blocking()
                     if key == 'd':
                         break
 
-                end_time = time.time()
-                duration = end_time - start_time
+                # --- VOLTAGE HOLD FIX ---
+                # Hold position briefly before cutting power
+                time.sleep(HOLD_DELAY)
                 active_stepper.release()
 
-                print(f"\n>>> STOPPED{'  (LIMIT)' if hit_limit else ''}")
-                print(f"Time:     {duration:.4f}s")
-                print(f"Steps:    {steps_taken}")
-                print(f"Position: {current_position} steps")
-
-                if not calibrated and direction == stepper.FORWARD and steps_taken > 100:
-                    calc = steps_taken / TOTAL_TRAVEL_CM
-                    print(f"\n*** CALIBRATION: STEPS_PER_CM = {calc:.1f} ***")
+                print(f"\n>>> STOPPED. Steps: {steps_taken}")
 
     except KeyboardInterrupt:
         print("\nInterrupted.")
