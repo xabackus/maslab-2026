@@ -2536,7 +2536,7 @@ class FinalAutonomous:
         CH5 provides 12V to Adafruit HAT, stepper1 (M1/M2) controls the motor.
 
         Lead screw calibration: 0.8cm per revolution, 200 steps per revolution
-        To lift 8cm: (8.0 / 0.8) * 200 = 2000 steps
+        To lift 7cm: (7.0 / 0.8) * 200 = 1750 steps (Gemini default)
 
         Keys:
             U - Lift UP (run test_steps at test_delay)
