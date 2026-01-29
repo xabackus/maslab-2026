@@ -1961,12 +1961,12 @@ class FinalAutonomous:
 
             elif key == ord('s') or key == ord('S'):
                 print("  Releasing stepper...")
-                self.motor._stepper_kit.stepper2.release()
+                self.motor._stepper_kit.stepper1.release()
 
             elif key == ord('u') or key == ord('U'):
                 print(f"  Lifting UP ({test_steps} steps, delay {test_delay:.3f}s)...")
                 for i in range(test_steps):
-                    self.motor._stepper_kit.stepper2.onestep(direction=stepper.FORWARD, style=stepper.DOUBLE)
+                    self.motor._stepper_kit.stepper1.onestep(direction=stepper.FORWARD, style=stepper.DOUBLE)
                     time.sleep(test_delay)
                 self.motor._lift_up = True
                 print(f"  Lift UP complete")
@@ -1974,18 +1974,18 @@ class FinalAutonomous:
             elif key == ord('d') or key == ord('D'):
                 print(f"  Lowering DOWN ({test_steps} steps, delay {test_delay:.3f}s)...")
                 for i in range(test_steps):
-                    self.motor._stepper_kit.stepper2.onestep(direction=stepper.BACKWARD, style=stepper.DOUBLE)
+                    self.motor._stepper_kit.stepper1.onestep(direction=stepper.BACKWARD, style=stepper.DOUBLE)
                     time.sleep(test_delay)
                 self.motor._lift_up = False
                 print(f"  Lift DOWN complete")
 
             elif key == ord('1'):
                 print("  Single step UP")
-                self.motor._stepper_kit.stepper2.onestep(direction=stepper.FORWARD, style=stepper.DOUBLE)
+                self.motor._stepper_kit.stepper1.onestep(direction=stepper.FORWARD, style=stepper.DOUBLE)
 
             elif key == ord('2'):
                 print("  Single step DOWN")
-                self.motor._stepper_kit.stepper2.onestep(direction=stepper.BACKWARD, style=stepper.DOUBLE)
+                self.motor._stepper_kit.stepper1.onestep(direction=stepper.BACKWARD, style=stepper.DOUBLE)
 
             elif key == ord('+') or key == ord('='):
                 test_steps = min(2000, test_steps + 50)
