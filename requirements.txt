@@ -1,0 +1,20 @@
+# MASLAB 2026 Team 5 - Dependencies
+# Install: pip install -r requirements.txt
+
+# Vision & ML
+ultralytics>=8.0.0          # YOLOv8 object detection
+opencv-python>=4.8.0        # Image processing & display
+numpy>=1.24.0               # Array operations
+
+# Intel RealSense
+pyrealsense2>=2.54.0        # RealSense D435i depth camera SDK
+
+# Adafruit Hardware (Raspberry Pi)
+adafruit-circuitpython-bno08x   # BNO08X 9-DOF IMU sensor
+adafruit-circuitpython-motorkit # Stepper motor control (Adafruit HAT)
+adafruit-circuitpython-motor    # Motor abstractions
+board                           # CircuitPython board pin definitions
+busio                           # I2C/SPI bus interface
+
+# MIT Raven Motor Controller
+# raven - installed separately (MIT MASLAB package)
